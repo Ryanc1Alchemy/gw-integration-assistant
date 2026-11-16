@@ -2,7 +2,8 @@
 
 The assistant can only reach the mock ClaimCenter API through the tools defined here:
 ``get_claim`` reads a claim, ``validate_activity`` checks a drafted activity, and
-``create_activity`` creates one, but only with a valid approval from a person.
+``create_activity`` creates one, but only with a valid approval from a person. It also offers two
+read-only resources: the glossary and the activity schema.
 """
 
 import os
@@ -22,6 +23,7 @@ from contracts.release_rules import release_issues
 from contracts.releases import UnknownReleaseError, resolve_release
 from mcp_server.approval import ApprovalError, secret_from_env, verify_approval
 from mcp_server.mock_client import ClientSettings, MockApiClient, MockApiError
+from mcp_server.resources import register_resources
 
 
 def _utc_now() -> datetime:
@@ -104,6 +106,8 @@ def build_server(
             "returns; never invent claim details."
         ),
     )
+
+    register_resources(mcp)
 
     @mcp.tool
     def get_claim(claim_id: str, release: str) -> dict[str, Any]:
