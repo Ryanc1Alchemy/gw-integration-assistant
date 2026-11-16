@@ -1,0 +1,39 @@
+"""The releases the trainer lists in doc3, and how a requested release is resolved."""
+
+from functools import cache
+
+from data_pack.loaders import SupportedRelease, load_supported_releases
+
+
+class UnknownReleaseError(ValueError):
+    """The requested release is not one the trainer lists."""
+
+
+@cache
+def supported_releases() -> tuple[SupportedRelease, ...]:
+    """The releases from the trainer's supported-release table."""
+    return tuple(load_supported_releases())
+
+
+def release_names() -> list[str]:
+    """The names of the supported releases, in the trainer's order."""
+    return [item.release for item in supported_releases()]
+
+
+def latest_release() -> str:
+    """The release used when none is requested: the one doc3 marks as Current."""
+    return next(
+        item.release for item in supported_releases() if item.status == "Current"
+    )
+
+
+def resolve_release(requested: str | None) -> str:
+    """Return the release to use. No release means the latest; an unknown one is an error."""
+    if requested is None:
+        return latest_release()
+    name = requested.strip()
+    if name in release_names():
+        return name
+    raise UnknownReleaseError(
+        f"Unknown release {requested!r}. Supported releases: {', '.join(release_names())}."
+    )
