@@ -1,0 +1,9 @@
+{
+  "contracts/claimcenter_openapi.json": "088805192f68b14c412c128782bd7ca57700d7d48a667de513b7eb2cdda6b004",
+  "data/activity_example.json": "17c328f5a06319a6ec80ddd924ec309b89d35bc05b665ee9f51dff2cce6f9980",
+  "data/claims.json": "c664893915f5daa0d679b70eba0885595d74e358c7da23a3b04d9685722489fe",
+  "data/docs/doc1_claim_lifecycle.md": "211e12db0b6fa211a1d5f38a578294fbbb495e409efdda467a2275cb8f218432",
+  "data/docs/doc2_activity_creation.md": "b67f8165fc975e7d39318b12d8e5913e06aa88332de8232d24126861dd412aae",
+  "data/docs/doc3_auth_and_versioning.md": "c6636665d4eb8ba96fa860f962688ff8cf8649e3d3b95ab5ee09179cbba9d7a2",
+  "data/glossary.md": "2bc2746f49e64d5735674d2c6f2b7916eb7ddf5269ace5a25621b9f6b1cde3bf"
+}

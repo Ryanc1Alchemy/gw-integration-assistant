@@ -1,0 +1,712 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "ClaimCenter Mock API",
+    "description": "Fictional mock of the Guidewire ClaimCenter REST API for integration training. Not a real Guidewire product.",
+    "version": "Kufri 2024.1",
+    "contact": {
+      "name": "Alchemy Integration Team",
+      "email": "integration@alchemy.internal"
+    }
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8080",
+      "description": "Local mock server (FastAPI)"
+    }
+  ],
+  "paths": {
+    "/auth/token": {
+      "post": {
+        "summary": "Obtain a Bearer access token",
+        "description": "Exchange client credentials for a short-lived Bearer token valid for 3600 seconds.",
+        "operationId": "postAuthToken",
+        "tags": [
+          "Authentication"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenRequest"
+              },
+              "example": {
+                "client_id": "my-integration-client",
+                "client_secret": "s3cr3t-v4lue"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Token issued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenResponse"
+                },
+                "example": {
+                  "access_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9...",
+                  "token_type": "Bearer",
+                  "expires_in": 3600
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid credentials.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/claims/{claimId}": {
+      "get": {
+        "summary": "Retrieve a claim by ID",
+        "description": "Returns the full claim object including current status and all fields.",
+        "operationId": "getClaimById",
+        "tags": [
+          "Claims"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/claimId"
+          },
+          {
+            "$ref": "#/components/parameters/GWRelease"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Claim found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Claim"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorised.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Claim not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Update mutable claim fields",
+        "description": "Partial update. Include only changed fields. At least one field required. Status transitions are validated server-side.",
+        "operationId": "patchClaim",
+        "tags": [
+          "Claims"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/claimId"
+          },
+          {
+            "$ref": "#/components/parameters/GWRelease"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimPatch"
+              },
+              "example": {
+                "status": "Open",
+                "assignedUser": "adj_jones",
+                "notes": "Claim reviewed at FNOL. Vehicle inspection scheduled."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Claim updated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Claim"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorised.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden - user lacks required role.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Claim not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict - invalid status transition.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/claims/{claimId}/activities": {
+      "get": {
+        "summary": "List activities for a claim",
+        "description": "Returns all activities linked to the claim, ordered by createdAt descending.",
+        "operationId": "listClaimActivities",
+        "tags": [
+          "Activities"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/claimId"
+          },
+          {
+            "$ref": "#/components/parameters/GWRelease"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "Open",
+                "Completed",
+                "Cancelled"
+              ]
+            },
+            "description": "Filter by activity status."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List of activities.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Activity"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorised.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Claim not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create an activity on a claim",
+        "description": "Creates a new activity linked to the claim. Claim status must be Open or Reopened. Returns HTTP 409 if Closed.",
+        "operationId": "createActivity",
+        "tags": [
+          "Activities"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/claimId"
+          },
+          {
+            "$ref": "#/components/parameters/GWRelease"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActivityCreate"
+              },
+              "example": {
+                "claimId": "CLM-2024-001",
+                "subject": "Request certified repair estimate from approved repairer",
+                "activityType": "document_request",
+                "dueDate": "2026-11-05",
+                "assignedUser": "adj_jones",
+                "priority": "high",
+                "notes": "Insured confirmed vehicle at AutoFix Bucharest. Estimate required within 5 business days."
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Activity created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Activity"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorised.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Claim not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict - claim is Closed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Bearer token from POST /auth/token. Valid for 3600 seconds."
+      }
+    },
+    "parameters": {
+      "claimId": {
+        "name": "claimId",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "example": "CLM-2024-001"
+        },
+        "description": "System-generated claim identifier."
+      },
+      "GWRelease": {
+        "name": "X-GW-Release",
+        "in": "header",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "example": "Kufri 2024.1"
+        },
+        "description": "Guidewire release version. Defaults to latest installed if omitted. Always pin to your target release."
+      }
+    },
+    "schemas": {
+      "TokenRequest": {
+        "type": "object",
+        "required": [
+          "client_id",
+          "client_secret"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "example": "my-integration-client"
+          },
+          "client_secret": {
+            "type": "string",
+            "format": "password"
+          }
+        }
+      },
+      "TokenResponse": {
+        "type": "object",
+        "properties": {
+          "access_token": {
+            "type": "string",
+            "example": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9..."
+          },
+          "token_type": {
+            "type": "string",
+            "example": "Bearer"
+          },
+          "expires_in": {
+            "type": "integer",
+            "example": 3600
+          }
+        }
+      },
+      "Claim": {
+        "type": "object",
+        "properties": {
+          "claimId": {
+            "type": "string",
+            "example": "CLM-2024-001"
+          },
+          "claimNumber": {
+            "type": "string",
+            "example": "00123456"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "Draft",
+              "Open",
+              "Closed",
+              "Reopened"
+            ]
+          },
+          "assignedUser": {
+            "type": "string",
+            "example": "adj_jones"
+          },
+          "lossDate": {
+            "type": "string",
+            "format": "date",
+            "example": "2024-09-15"
+          },
+          "lossType": {
+            "type": "string",
+            "enum": [
+              "Auto",
+              "Property",
+              "Liability",
+              "WorkersComp",
+              "Marine"
+            ]
+          },
+          "insuredName": {
+            "type": "string",
+            "example": "Maria Ionescu"
+          },
+          "insuredPolicy": {
+            "type": "string",
+            "example": "POL-AUTO-77821"
+          },
+          "totalIncurredLoss": {
+            "type": "number",
+            "format": "double",
+            "example": 4200.0
+          },
+          "currency": {
+            "type": "string",
+            "example": "EUR"
+          },
+          "reopenReason": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 500,
+            "description": "Required when transitioning Closed to Reopened. Kufri 2024.1+."
+          },
+          "notes": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 2000
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ClaimPatch": {
+        "type": "object",
+        "minProperties": 1,
+        "description": "Partial claim update. Include only changed fields.",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "Open",
+              "Closed",
+              "Reopened"
+            ],
+            "description": "New status. Transitions validated server-side."
+          },
+          "assignedUser": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "reopenReason": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "Required when status is Reopened."
+          },
+          "totalIncurredLoss": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "ActivityCreate": {
+        "type": "object",
+        "required": [
+          "claimId",
+          "subject",
+          "activityType",
+          "dueDate"
+        ],
+        "properties": {
+          "claimId": {
+            "type": "string",
+            "description": "Must match the claimId path parameter."
+          },
+          "subject": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "Short task description. Server silently truncates at 120 chars; validate client-side."
+          },
+          "activityType": {
+            "type": "string",
+            "enum": [
+              "inspection",
+              "followup",
+              "document_request"
+            ],
+            "description": "Case-sensitive. Exactly one of the three allowed values."
+          },
+          "dueDate": {
+            "type": "string",
+            "format": "date",
+            "description": "Target completion date in YYYY-MM-DD. Must be today or a future date."
+          },
+          "assignedUser": {
+            "type": "string",
+            "description": "User ID of the assignee. Defaults to claim owner if omitted."
+          },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "low",
+              "normal",
+              "high"
+            ],
+            "default": "normal",
+            "description": "Task urgency. Introduced in Kufri 2023.2; ignored by earlier releases."
+          },
+          "notes": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "Free-text context for the assignee."
+          }
+        }
+      },
+      "Activity": {
+        "type": "object",
+        "properties": {
+          "activityId": {
+            "type": "string",
+            "example": "ACT-2024-0055"
+          },
+          "claimId": {
+            "type": "string",
+            "example": "CLM-2024-001"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "activityType": {
+            "type": "string",
+            "enum": [
+              "inspection",
+              "followup",
+              "document_request"
+            ]
+          },
+          "dueDate": {
+            "type": "string",
+            "format": "date"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "Open",
+              "Completed",
+              "Cancelled"
+            ]
+          },
+          "assignedUser": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "low",
+              "normal",
+              "high"
+            ]
+          },
+          "notes": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "properties": {
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string"
+                },
+                "code": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
