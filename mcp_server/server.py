@@ -1,7 +1,8 @@
 """The MCP server. Run it over stdio with ``python -m mcp_server.server``.
 
 The assistant can only reach the mock ClaimCenter API through the tools defined here:
-``get_claim`` reads a claim and ``validate_activity`` checks a drafted activity.
+``get_claim`` reads a claim, ``validate_activity`` checks a drafted activity, and
+``create_activity`` creates one, but only with a valid approval from a person.
 """
 
 import os
@@ -19,6 +20,7 @@ from contracts.activity import ValidationIssue, claim_status_issue
 from contracts.activity import validate_activity as check_draft
 from contracts.release_rules import release_issues
 from contracts.releases import UnknownReleaseError, resolve_release
+from mcp_server.approval import ApprovalError, secret_from_env, verify_approval
 from mcp_server.mock_client import ClientSettings, MockApiClient, MockApiError
 
 
@@ -47,18 +49,59 @@ def _claim_path(claim_id: str) -> str:
     return f"/claims/{quote(claim_id, safe='')}"
 
 
+def _check_activity(
+    api: MockApiClient,
+    today: datetime,
+    claim_id: str,
+    release: str,
+    activity: dict[str, Any],
+) -> tuple[list[ValidationIssue], list[ValidationIssue]]:
+    """Every rule for a draft: the draft, the claim, and the release. Returns (errors, warnings).
+
+    Both validate_activity and create_activity use this, so they always agree.
+    """
+    errors: list[ValidationIssue] = check_draft(activity, claim_id, today=today.date())
+    try:
+        claim = api.get(_claim_path(claim_id), release)
+    except MockApiError as exc:
+        if exc.code != "CLAIM_NOT_FOUND":
+            raise ToolError(_tool_message(exc)) from exc
+        errors.append(
+            ValidationIssue(
+                field="claimId", code="CLAIM_NOT_FOUND", message=exc.message
+            )
+        )
+    else:
+        status_issue = claim_status_issue(claim_id, claim["status"])
+        if status_issue is not None:
+            errors.append(status_issue)
+    release_errors, warnings = release_issues(activity, release)
+    errors.extend(release_errors)
+    return errors, warnings
+
+
+def _dump(issues: list[ValidationIssue]) -> list[dict[str, str]]:
+    """Issues as plain dictionaries with field, code and message."""
+    return [issue.model_dump() for issue in issues]
+
+
 def build_server(
-    api: MockApiClient, clock: Callable[[], datetime] = _utc_now
+    api: MockApiClient,
+    clock: Callable[[], datetime] = _utc_now,
+    approval_secret: str | None = None,
 ) -> FastMCP:
     """Build the MCP server around a client for the mock API.
 
-    The clock decides what "today" is for due dates; tests pass a fixed one.
+    The clock decides what "today" is and when an approval was issued; tests pass a fixed one.
+    The writing tool, create_activity, exists only when an approval secret is given, so a server
+    without one is read-only.
     """
     mcp = FastMCP(
         "claimcenter-tools",
         instructions=(
-            "Tools for reading fictional ClaimCenter data from the mock API and checking "
-            "drafted activities. Only state what a tool returns; never invent claim details."
+            "Tools for reading fictional ClaimCenter data from the mock API, checking drafted "
+            "activities, and creating them after a person has approved. Only state what a tool "
+            "returns; never invent claim details."
         ),
     )
 
@@ -104,32 +147,63 @@ def build_server(
                 optionally assignedUser, priority (low, normal or high) and notes.
         """
         chosen = _chosen_release(release)
-        errors: list[ValidationIssue] = check_draft(
-            activity, claim_id, today=clock().date()
-        )
-        try:
-            claim = api.get(_claim_path(claim_id), chosen)
-        except MockApiError as exc:
-            if exc.code != "CLAIM_NOT_FOUND":
-                raise ToolError(_tool_message(exc)) from exc
-            errors.append(
-                ValidationIssue(
-                    field="claimId", code="CLAIM_NOT_FOUND", message=exc.message
-                )
-            )
-        else:
-            status_issue = claim_status_issue(claim_id, claim["status"])
-            if status_issue is not None:
-                errors.append(status_issue)
-        release_errors, warnings = release_issues(activity, chosen)
-        errors.extend(release_errors)
+        errors, warnings = _check_activity(api, clock(), claim_id, chosen, activity)
         return {
             "valid": not errors,
             "claimId": claim_id,
             "release": chosen,
-            "errors": [issue.model_dump() for issue in errors],
-            "warnings": [issue.model_dump() for issue in warnings],
+            "errors": _dump(errors),
+            "warnings": _dump(warnings),
         }
+
+    if approval_secret is not None:
+
+        @mcp.tool
+        def create_activity(
+            claim_id: str,
+            release: str,
+            activity: dict[str, Any],
+            approval: dict[str, Any],
+        ) -> dict[str, Any]:
+            """Create an activity that a person has approved. This is the only tool that writes.
+
+            It refuses unless `approval` is a valid, unexpired approval for exactly this claim,
+            release and draft. It checks the draft again itself, with the same rules as
+            validate_activity, and refuses if there is any error. An approval can only be used
+            once: a repeat is refused with an explanation. The approval record is made by the
+            application when the person clicks Approve. Never create, copy or edit an approval
+            yourself. If this tool returns an error, show it to the user in plain English and
+            stop; do not retry with changes.
+
+            Args:
+                claim_id: The claim the activity is for, for example CLM-2024-001.
+                release: The Guidewire release the user selected, for example Kufri 2024.1.
+                activity: The approved draft, exactly as the person approved it.
+                approval: The approval record the application issued for this draft.
+            """
+            chosen = _chosen_release(release)
+            try:
+                key = verify_approval(
+                    approval_secret, approval, claim_id, chosen, activity, clock()
+                )
+            except ApprovalError as exc:
+                raise ToolError(f"{exc.message} [{exc.code}]") from exc
+            errors, warnings = _check_activity(api, clock(), claim_id, chosen, activity)
+            if errors:
+                problems = "; ".join(f"{e.message} [{e.code}]" for e in errors)
+                raise ToolError(
+                    f"The draft is not valid, so nothing was created. Problems: {problems}"
+                )
+            try:
+                created = api.post(
+                    f"{_claim_path(claim_id)}/activities",
+                    chosen,
+                    activity,
+                    headers={"Idempotency-Key": key},
+                )
+            except MockApiError as exc:
+                raise ToolError(_tool_message(exc)) from exc
+            return {"created": True, "activity": created, "warnings": _dump(warnings)}
 
     return mcp
 
@@ -138,8 +212,12 @@ def build_server_from_env() -> FastMCP:
     """Build the server using the settings in ``.env`` and the environment."""
     load_dotenv()
     settings = ClientSettings.from_env(os.environ)
+    secret = secret_from_env(os.environ)
     http = httpx.Client(base_url=settings.base_url, timeout=10)
-    return build_server(MockApiClient(http, settings.client_id, settings.client_secret))
+    return build_server(
+        MockApiClient(http, settings.client_id, settings.client_secret),
+        approval_secret=secret,
+    )
 
 
 if __name__ == "__main__":
