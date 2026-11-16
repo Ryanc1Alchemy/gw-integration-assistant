@@ -1,17 +1,13 @@
 """Tests for turning the trainer's documents into labelled, searchable pieces."""
 
-import hashlib
-import math
-import re
 import subprocess
 import sys
 from pathlib import Path
 
-from langchain_core.embeddings import Embeddings
-
 from assistant import embeddings as embeddings_module
 from assistant.rag import CHUNK_OVERLAP, CHUNK_SIZE, build_index, split_docs
 from data_pack.loaders import DocExcerpt, DocSection, load_docs
+from tests.fake_embeddings import FakeEmbeddings
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = load_docs()
@@ -24,24 +20,6 @@ LABELS = {
     "chunk_index",
     "chunk_count",
 }
-
-
-class FakeEmbeddings(Embeddings):
-    """A tiny deterministic embedder for tests: words hashed into 64 dimensions. No download."""
-
-    def _vector(self, text: str) -> list[float]:
-        vector = [0.0] * 64
-        for word in re.findall(r"[a-z0-9_.]+", text.lower()):
-            slot = int(hashlib.md5(word.encode()).hexdigest(), 16) % 64
-            vector[slot] += 1.0
-        norm = math.sqrt(sum(value * value for value in vector)) or 1.0
-        return [value / norm for value in vector]
-
-    def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        return [self._vector(text) for text in texts]
-
-    def embed_query(self, text: str) -> list[float]:
-        return self._vector(text)
 
 
 def section_keys(pieces) -> list[tuple[str, str]]:
