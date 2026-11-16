@@ -116,12 +116,36 @@ class MockApiClient:
 
     def get(self, path: str, release: str) -> Any:
         """GET a path as the selected release and return the parsed JSON body."""
+        return self._request(
+            lambda headers: self._http.get(path, headers=headers), release
+        )
+
+    def post(
+        self,
+        path: str,
+        release: str,
+        body: Any,
+        headers: Mapping[str, str] | None = None,
+    ) -> Any:
+        """POST a JSON body as the selected release and return the parsed JSON response.
+
+        Extra headers (such as an Idempotency-Key) are sent as given, but can never replace the
+        Authorization or X-GW-Release headers. Waiting and retrying
+        once after a 429, or logging in again once after a 401, is safe here because the
+        server did not act on the refused request.
+        """
+        extra = dict(headers or {})
+        return self._request(
+            lambda sent: self._http.post(path, json=body, headers={**extra, **sent}),
+            release,
+        )
+
+    def _request(self, call: Callable[[dict[str, str]], Response], release: str) -> Any:
+        """Send a request, handling a rate limit and an expired token, and parse the JSON."""
         refreshed = False
         waited = False
         while True:
-            response = self._send(
-                lambda headers: self._http.get(path, headers=headers), release
-            )
+            response = self._send(call, release)
             if response.status_code == 429 and not waited:
                 waited = True
                 self._sleep(_retry_wait(response))
