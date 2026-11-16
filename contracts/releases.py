@@ -1,8 +1,19 @@
 """The releases the trainer lists in doc3, and how a requested release is resolved."""
 
+import re
 from functools import cache
 
 from data_pack.loaders import SupportedRelease, load_supported_releases
+
+# The first release that supports each feature, from the trainer's version notes:
+# doc2 section 6 (priority, document_request) and doc1 section 7 (reopenReason,
+# totalIncurredLoss). A release before that version does not support the feature.
+FEATURE_INTRODUCED_IN: dict[str, tuple[int, int]] = {
+    "priority": (2023, 2),
+    "document_request": (2022, 1),
+    "reopenReason": (2024, 1),
+    "totalIncurredLoss": (2023, 2),
+}
 
 
 class UnknownReleaseError(ValueError):
@@ -37,3 +48,16 @@ def resolve_release(requested: str | None) -> str:
     raise UnknownReleaseError(
         f"Unknown release {requested!r}. Supported releases: {', '.join(release_names())}."
     )
+
+
+def _version(release: str) -> tuple[int, int]:
+    """Read the year and number from a release name such as 'Kufri 2023.2'."""
+    match = re.search(r"(\d{4})\.(\d+)$", release)
+    if match is None:
+        raise ValueError(f"Cannot read a version from release {release!r}.")
+    return int(match[1]), int(match[2])
+
+
+def supports(release: str, feature: str) -> bool:
+    """Whether the release supports the feature, according to the trainer's version notes."""
+    return _version(release) >= FEATURE_INTRODUCED_IN[feature]

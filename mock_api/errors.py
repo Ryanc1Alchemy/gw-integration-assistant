@@ -30,6 +30,15 @@ class ApiError(Exception):
         self.headers = dict(headers or {})
 
 
+class ApiErrors(Exception):
+    """An error response that lists several problems at once, each as an errors[] entry."""
+
+    def __init__(self, status: int, entries: list[dict[str, str]]) -> None:
+        super().__init__(f"{len(entries)} problem(s)")
+        self.status = status
+        self.entries = entries
+
+
 def build_error_body(
     status: int, errors: list[dict[str, str]], path: str, now: datetime
 ) -> dict[str, Any]:
@@ -65,6 +74,10 @@ def install_error_handlers(app: FastAPI, clock: Callable[[], datetime]) -> None:
         return respond(
             request, exc.status, [_entry(exc.field, exc.code, exc.message)], exc.headers
         )
+
+    @app.exception_handler(ApiErrors)
+    async def handle_api_errors(request: Request, exc: ApiErrors) -> JSONResponse:
+        return respond(request, exc.status, exc.entries)
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(
