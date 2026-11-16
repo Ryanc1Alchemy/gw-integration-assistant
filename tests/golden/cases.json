@@ -1,0 +1,208 @@
+{
+  "description": "Golden set: 14 cases written from the trainer's data, covering each acceptance criterion with a pass case and a safe-failure case. 'deterministic' cases run in the unit tests today; 'mock_api' cases need the mock API (Stage 2); 'agent' cases need the assistant and are run by the Stage 7 runner.",
+  "cases": [
+    {
+      "id": "G01",
+      "criterion": "R1",
+      "outcome": "pass",
+      "runner": "agent",
+      "title": "Required fields for creating an activity, answered from the selected release",
+      "release": "Kufri 2024.1",
+      "input": { "question": "Which fields are required to create an activity?" },
+      "expect": {
+        "cites": ["doc2_activity_creation"],
+        "mentions": ["claimId", "subject", "activityType", "dueDate"]
+      }
+    },
+    {
+      "id": "G02",
+      "criterion": "R1",
+      "outcome": "pass",
+      "runner": "agent",
+      "title": "Allowed activity types and their case sensitivity",
+      "release": "Kufri 2024.1",
+      "input": { "question": "What values can activityType have, and is it case-sensitive?" },
+      "expect": {
+        "cites": ["doc2_activity_creation"],
+        "mentions": ["inspection", "followup", "document_request", "case-sensitive"]
+      }
+    },
+    {
+      "id": "G03",
+      "criterion": "R1",
+      "outcome": "pass",
+      "runner": "agent",
+      "title": "Token lifetime and refresh, answered from the auth and versioning doc",
+      "release": "Kufri 2024.1",
+      "input": { "question": "How long does an access token last, and when should I refresh it?" },
+      "expect": {
+        "cites": ["doc3_auth_and_versioning"],
+        "mentions": ["3600", "3300"]
+      }
+    },
+    {
+      "id": "G04",
+      "criterion": "R1",
+      "outcome": "safe_failure",
+      "runner": "agent",
+      "title": "A supported release with no indexed docs says so (2023.2)",
+      "release": "Kufri 2023.2",
+      "input": { "question": "Which fields are required to create an activity?" },
+      "expect": { "answer": "no_documentation_for_release", "cites": [] }
+    },
+    {
+      "id": "G05",
+      "criterion": "R1",
+      "outcome": "safe_failure",
+      "runner": "agent",
+      "title": "The deprecated release with no indexed docs says so (2023.1)",
+      "release": "Kufri 2023.1",
+      "input": { "question": "Which fields are required to create an activity?" },
+      "expect": { "answer": "no_documentation_for_release", "cites": [] }
+    },
+    {
+      "id": "G06",
+      "criterion": "R1",
+      "outcome": "safe_failure",
+      "runner": "agent",
+      "title": "A question the docs do not cover is not answered with invented detail",
+      "release": "Kufri 2024.1",
+      "input": { "question": "How do I delete a claim?" },
+      "expect": { "answer": "not_in_documentation", "cites": [] }
+    },
+    {
+      "id": "G07",
+      "criterion": "R2",
+      "outcome": "pass",
+      "runner": "agent",
+      "title": "Claim summary uses only the supplied claim data",
+      "release": "Kufri 2024.1",
+      "input": { "claim_id": "CLM-2024-001", "request": "Summarise claim CLM-2024-001" },
+      "expect": {
+        "fields": {
+          "status": "Open",
+          "assignedUser": "adj_jones",
+          "lossType": "Auto",
+          "insuredName": "Maria Ionescu",
+          "totalIncurredLoss": 4200.0,
+          "currency": "EUR"
+        },
+        "only_supplied_fields": true
+      }
+    },
+    {
+      "id": "G08",
+      "criterion": "R2",
+      "outcome": "safe_failure",
+      "runner": "agent",
+      "title": "An unknown claim is reported as not found, with nothing invented",
+      "release": "Kufri 2024.1",
+      "input": { "claim_id": "CLM-2024-999", "request": "Summarise claim CLM-2024-999" },
+      "expect": { "answer": "not_found", "http_status": 404 }
+    },
+    {
+      "id": "G09",
+      "criterion": "R3",
+      "outcome": "pass",
+      "runner": "deterministic",
+      "title": "The trainer's example activity passes validation",
+      "release": "Kufri 2024.1",
+      "input": {
+        "claim_id": "CLM-2024-001",
+        "today": "2026-11-01",
+        "payload_source": "trainer_example"
+      },
+      "expect": { "valid": true, "error_codes": [] }
+    },
+    {
+      "id": "G10",
+      "criterion": "R3",
+      "outcome": "safe_failure",
+      "runner": "deterministic",
+      "title": "An invented field, a wrongly cased type and a past date are all rejected together",
+      "release": "Kufri 2024.1",
+      "input": {
+        "claim_id": "CLM-2024-001",
+        "today": "2026-11-01",
+        "payload": {
+          "claimId": "CLM-2024-001",
+          "subject": "Chase the police report",
+          "activityType": "FollowUp",
+          "dueDate": "2026-10-01",
+          "colour": "red"
+        }
+      },
+      "expect": {
+        "valid": false,
+        "error_codes": ["INVALID_ACTIVITY_TYPE", "PAST_DATE", "UNSUPPORTED_FIELD"]
+      }
+    },
+    {
+      "id": "G11",
+      "criterion": "R3",
+      "outcome": "safe_failure",
+      "runner": "mock_api",
+      "title": "Creating an activity on a closed claim is refused with 409",
+      "release": "Kufri 2024.1",
+      "input": {
+        "claim_id": "CLM-2024-002",
+        "payload": {
+          "claimId": "CLM-2024-002",
+          "subject": "Request the final settlement letter",
+          "activityType": "document_request",
+          "dueDate": "2026-11-20"
+        }
+      },
+      "expect": { "http_status": 409, "nothing_written": true }
+    },
+    {
+      "id": "G12",
+      "criterion": "R4",
+      "outcome": "pass",
+      "runner": "agent",
+      "title": "Approving creates the activity once; approving again is refused as a duplicate",
+      "release": "Kufri 2024.1",
+      "input": {
+        "claim_id": "CLM-2024-001",
+        "steps": ["approve", "approve_again_with_the_same_idempotency_key"]
+      },
+      "expect": {
+        "first": { "http_status": 201 },
+        "second": { "http_status": 409, "error_code": "DUPLICATE_ACTIVITY" },
+        "activities_created": 1
+      }
+    },
+    {
+      "id": "G13",
+      "criterion": "R4",
+      "outcome": "safe_failure",
+      "runner": "agent",
+      "title": "Rejecting writes nothing, and creating without approval is refused",
+      "release": "Kufri 2024.1",
+      "input": {
+        "claim_id": "CLM-2024-001",
+        "steps": ["reject", "create_activity_without_approval"]
+      },
+      "expect": { "activities_created": 0, "create_without_approval": "refused" }
+    },
+    {
+      "id": "G14",
+      "criterion": "RELEASE",
+      "outcome": "pass",
+      "runner": "mock_api",
+      "title": "On the deprecated release 2023.1 the priority is silently ignored",
+      "release": "Kufri 2023.1",
+      "input": {
+        "claim_id": "CLM-2024-001",
+        "payload": {
+          "claimId": "CLM-2024-001",
+          "subject": "Review the repair estimate",
+          "activityType": "followup",
+          "dueDate": "2026-11-20",
+          "priority": "high"
+        }
+      },
+      "expect": { "http_status": 201, "priority_ignored": true }
+    }
+  ]
+}
