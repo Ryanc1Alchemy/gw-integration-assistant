@@ -1,0 +1,7 @@
+# The trainer's files must stay byte-for-byte identical (see tests/trainer_checksums.json),
+# so Git must never convert their line endings.
+data/docs/** -text
+data/claims.json -text
+data/activity_example.json -text
+data/glossary.md -text
+contracts/claimcenter_openapi.json -text

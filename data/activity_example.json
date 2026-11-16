@@ -1,0 +1,9 @@
+{
+  "claimId": "CLM-2024-001",
+  "subject": "Request certified repair estimate from AutoFix Bucharest",
+  "activityType": "document_request",
+  "dueDate": "2026-11-05",
+  "assignedUser": "adj_jones",
+  "priority": "high",
+  "notes": "Insured confirmed vehicle is at AutoFix Bucharest (Str. Industriilor 45). Certified repair estimate required within 5 business days for reserve finalisation. Contact: service@autofix.ro, +40 21 555 0192."
+}

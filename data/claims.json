@@ -1,0 +1,53 @@
+[
+  {
+    "claimId": "CLM-2024-001",
+    "claimNumber": "00123456",
+    "status": "Open",
+    "assignedUser": "adj_jones",
+    "lossDate": "2024-09-15",
+    "lossType": "Auto",
+    "insuredName": "Maria Ionescu",
+    "insuredPolicy": "POL-AUTO-77821",
+    "lossDescription": "Rear-end collision on A1 motorway near Pitesti. Third-party vehicle (B-44-XYZ) involved. Airbags deployed. No personal injury reported at scene. Vehicle towed to AutoFix Bucharest.",
+    "totalIncurredLoss": 4200.00,
+    "currency": "EUR",
+    "reopenReason": null,
+    "notes": "Insured contacted same day. Damage assessment appointment booked for 2024-09-18 at AutoFix Bucharest.",
+    "createdAt": "2024-09-15T14:22:00Z",
+    "updatedAt": "2024-09-16T08:30:00Z"
+  },
+  {
+    "claimId": "CLM-2024-002",
+    "claimNumber": "00123457",
+    "status": "Closed",
+    "assignedUser": "adj_smith",
+    "lossDate": "2024-08-03",
+    "lossType": "Property",
+    "insuredName": "Tech Solutions SRL",
+    "insuredPolicy": "POL-PROP-44512",
+    "lossDescription": "Burst water pipe on second floor caused flooding of the server room. Approximately 12 servers and network switches damaged beyond repair. Building structural damage limited to floor and ceiling tiles.",
+    "totalIncurredLoss": 18500.00,
+    "currency": "EUR",
+    "reopenReason": null,
+    "notes": "Final settlement agreed with insured on 2024-09-10. Payment of EUR 18,500 issued via bank transfer. Claim closed 2024-09-12.",
+    "createdAt": "2024-08-03T09:05:00Z",
+    "updatedAt": "2024-09-12T16:45:00Z"
+  },
+  {
+    "claimId": "CLM-2024-003",
+    "claimNumber": "00123458",
+    "status": "Reopened",
+    "assignedUser": "adj_jones",
+    "lossDate": "2024-07-22",
+    "lossType": "Liability",
+    "insuredName": "Alexandru Popescu",
+    "insuredPolicy": "POL-LIAB-99043",
+    "lossDescription": "Third-party claimant slipped on wet floor at insured premises (Popescu Consulting, Str. Victoriei 12, Bucharest). Initial medical report cited minor soft-tissue injury. Claim initially settled for EUR 2,200.",
+    "totalIncurredLoss": 7800.00,
+    "currency": "EUR",
+    "reopenReason": "Claimant submitted specialist orthopaedic report dated 2024-09-28 documenting a previously undiagnosed lumbar disc injury attributed to the incident. Legal counsel for claimant requested revised settlement assessment.",
+    "notes": "Claim reopened 2024-10-02 following receipt of new medical evidence. Reassigned to adj_jones for review. Independent medical examination scheduled for 2024-10-25.",
+    "createdAt": "2024-07-22T11:30:00Z",
+    "updatedAt": "2024-10-02T10:15:00Z"
+  }
+]
