@@ -13,7 +13,7 @@ from fastapi import Body, Depends, FastAPI, Header, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from contracts.activity import validate_activity
+from contracts.activity import claim_status_issue, validate_activity
 from contracts.releases import UnknownReleaseError, resolve_release
 from data_pack.loaders import DATA_DIR, load_json
 from mock_api.activities import (
@@ -26,8 +26,6 @@ from mock_api.auth import TokenStore, credentials_match, parse_bearer
 from mock_api.errors import ApiError, ApiErrors, install_error_handlers
 from mock_api.rate_limit import RateLimiter
 from mock_api.settings import Settings
-
-OPEN_STATES = ("Open", "Reopened")
 
 
 class TokenRequest(BaseModel):
@@ -174,19 +172,10 @@ def create_app(settings: Settings) -> FastAPI:
         issues = validate_activity(payload, claimId, today=settings.clock().date())
         if issues:
             raise ApiErrors(400, [issue.model_dump() for issue in issues])
-        if claim["status"] not in OPEN_STATES:
-            code = "CLAIM_CLOSED" if claim["status"] == "Closed" else "CLAIM_NOT_OPEN"
-            hint = (
-                " Reopen the claim first, then create the activity."
-                if claim["status"] == "Closed"
-                else ""
-            )
+        status_issue = claim_status_issue(claimId, claim["status"])
+        if status_issue is not None:
             raise ApiError(
-                409,
-                code,
-                f"Claim {claimId} is {claim['status']}, so no new activities can be added. "
-                f"Activities need an Open or Reopened claim.{hint}",
-                field="claimId",
+                409, status_issue.code, status_issue.message, field=status_issue.field
             )
         try:
             activity = store.create(claim, payload, release, key)

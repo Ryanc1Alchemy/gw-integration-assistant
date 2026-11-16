@@ -1,10 +1,12 @@
 """The MCP server. Run it over stdio with ``python -m mcp_server.server``.
 
-The assistant can only reach the mock ClaimCenter API through the tools defined here. This
-branch adds the first one, ``get_claim``.
+The assistant can only reach the mock ClaimCenter API through the tools defined here:
+``get_claim`` reads a claim and ``validate_activity`` checks a drafted activity.
 """
 
 import os
+from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
 
@@ -13,8 +15,16 @@ from dotenv import load_dotenv
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
+from contracts.activity import ValidationIssue, claim_status_issue
+from contracts.activity import validate_activity as check_draft
+from contracts.release_rules import release_issues
 from contracts.releases import UnknownReleaseError, resolve_release
 from mcp_server.mock_client import ClientSettings, MockApiClient, MockApiError
+
+
+def _utc_now() -> datetime:
+    """The current time in UTC."""
+    return datetime.now(UTC)
 
 
 def _tool_message(error: MockApiError) -> str:
@@ -24,13 +34,31 @@ def _tool_message(error: MockApiError) -> str:
     return f"{error.message} [{error.code}]"
 
 
-def build_server(api: MockApiClient) -> FastMCP:
-    """Build the MCP server around a client for the mock API."""
+def _chosen_release(release: str) -> str:
+    """The release to use, or a tool error that lists the supported ones."""
+    try:
+        return resolve_release(release)
+    except UnknownReleaseError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def _claim_path(claim_id: str) -> str:
+    """The mock API path for a claim, with the ID encoded so it cannot change the path."""
+    return f"/claims/{quote(claim_id, safe='')}"
+
+
+def build_server(
+    api: MockApiClient, clock: Callable[[], datetime] = _utc_now
+) -> FastMCP:
+    """Build the MCP server around a client for the mock API.
+
+    The clock decides what "today" is for due dates; tests pass a fixed one.
+    """
     mcp = FastMCP(
         "claimcenter-tools",
         instructions=(
-            "Tools for reading fictional ClaimCenter data from the mock API. "
-            "Only state what a tool returns; never invent claim details."
+            "Tools for reading fictional ClaimCenter data from the mock API and checking "
+            "drafted activities. Only state what a tool returns; never invent claim details."
         ),
     )
 
@@ -48,14 +76,60 @@ def build_server(api: MockApiClient) -> FastMCP:
             claim_id: The claim's ID, for example CLM-2024-001.
             release: The Guidewire release the user selected, for example Kufri 2024.1.
         """
+        chosen = _chosen_release(release)
         try:
-            chosen = resolve_release(release)
-        except UnknownReleaseError as exc:
-            raise ToolError(str(exc)) from exc
-        try:
-            return api.get(f"/claims/{quote(claim_id, safe='')}", chosen)
+            return api.get(_claim_path(claim_id), chosen)
         except MockApiError as exc:
             raise ToolError(_tool_message(exc)) from exc
+
+    @mcp.tool
+    def validate_activity(
+        claim_id: str, release: str, activity: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Check a drafted activity and list every reason it cannot be created. Nothing is written.
+
+        Call this on every draft before asking the user to approve it. It applies fixed rules,
+        not judgement: the training schema, no unsupported fields, the due date, text lengths,
+        the claim ID, whether the claim exists and is Open or Reopened, and what the selected
+        release supports. The result has `valid`, a list of `errors` that must be fixed, and a
+        list of `warnings` the user should know about (the draft is still valid with warnings).
+        Show the user every error and warning in plain English. Never say a draft is valid
+        unless `valid` is true, and never change a draft just to hide an error.
+
+        Args:
+            claim_id: The claim the activity is for, for example CLM-2024-001.
+            release: The Guidewire release the user selected, for example Kufri 2024.1.
+            activity: The drafted activity as an object: claimId, subject, activityType
+                (inspection, followup or document_request), dueDate (YYYY-MM-DD), and
+                optionally assignedUser, priority (low, normal or high) and notes.
+        """
+        chosen = _chosen_release(release)
+        errors: list[ValidationIssue] = check_draft(
+            activity, claim_id, today=clock().date()
+        )
+        try:
+            claim = api.get(_claim_path(claim_id), chosen)
+        except MockApiError as exc:
+            if exc.code != "CLAIM_NOT_FOUND":
+                raise ToolError(_tool_message(exc)) from exc
+            errors.append(
+                ValidationIssue(
+                    field="claimId", code="CLAIM_NOT_FOUND", message=exc.message
+                )
+            )
+        else:
+            status_issue = claim_status_issue(claim_id, claim["status"])
+            if status_issue is not None:
+                errors.append(status_issue)
+        release_errors, warnings = release_issues(activity, chosen)
+        errors.extend(release_errors)
+        return {
+            "valid": not errors,
+            "claimId": claim_id,
+            "release": chosen,
+            "errors": [issue.model_dump() for issue in errors],
+            "warnings": [issue.model_dump() for issue in warnings],
+        }
 
     return mcp
 
