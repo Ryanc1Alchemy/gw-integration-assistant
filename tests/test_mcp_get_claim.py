@@ -67,10 +67,11 @@ async def get_claim(server, claim_id: str, release: str = "Kufri 2024.1"):
         )
 
 
-async def test_get_claim_is_the_only_tool_exposed(server) -> None:
-    """The whitelist: the assistant can reach exactly one tool in this branch."""
+async def test_only_the_planned_tools_are_exposed(server) -> None:
+    """The whitelist: the assistant can reach exactly these tools so far, and nothing else."""
     async with Client(server) as client:
-        assert [tool.name for tool in await client.list_tools()] == ["get_claim"]
+        names = sorted(tool.name for tool in await client.list_tools())
+    assert names == ["get_claim", "validate_activity"]
 
 
 async def test_the_tool_description_tells_the_assistant_not_to_invent_details(

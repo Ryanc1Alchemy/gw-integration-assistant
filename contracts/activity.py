@@ -24,6 +24,7 @@ BODY = "(body)"
 _VALIDATOR = Draft202012Validator(ACTIVITY_SCHEMA)
 _DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _TOO_LONG_CODES = {"subject": "SUBJECT_TOO_LONG", "notes": "NOTES_TOO_LONG"}
+OPEN_STATES = ("Open", "Reopened")
 
 
 class ValidationIssue(BaseModel):
@@ -220,6 +221,22 @@ def validate_activity(
         *_claim_id_issues(payload, claim_id),
         *_due_date_issues(payload, today),
     ]
+
+
+def claim_status_issue(claim_id: str, status: str) -> ValidationIssue | None:
+    """Activities can only be added to an Open or Reopened claim (doc2, validation rule 1)."""
+    if status in OPEN_STATES:
+        return None
+    closed = status == "Closed"
+    hint = " Reopen the claim first, then create the activity." if closed else ""
+    return ValidationIssue(
+        field="claimId",
+        code="CLAIM_CLOSED" if closed else "CLAIM_NOT_OPEN",
+        message=(
+            f"Claim {claim_id} is {status}, so no new activities can be added. "
+            f"Activities need an Open or Reopened claim.{hint}"
+        ),
+    )
 
 
 def error_body(
