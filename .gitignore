@@ -1,0 +1,18 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.graphify/
+.graphifyignore
+graphify-out/
+.agents/
+skills-lock.json
+docs/Capstone Kickoff Guide.pdf
+docs/Guidewire API Integration Assistant — Prototype Plan.pdf
+AGENTS.md
+CLAUDE.md
+docs/PLAN.md
+docs/WORKFLOW.md
