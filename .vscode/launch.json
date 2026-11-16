@@ -6,7 +6,8 @@
       "type": "debugpy",
       "request": "launch",
       "module": "uvicorn",
-      "args": ["mock_api.main:app", "--host", "127.0.0.1", "--port", "8080"],
+      "args": ["mock_api.main:create_app_from_env", "--factory", "--host", "127.0.0.1", "--port", "8080"],
+      "envFile": "${workspaceFolder}/.env",
       "cwd": "${workspaceFolder}",
       "console": "integratedTerminal"
     },
