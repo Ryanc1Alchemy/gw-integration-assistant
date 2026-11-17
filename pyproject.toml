@@ -13,6 +13,7 @@ dependencies = [
     "langchain-huggingface>=1,<2",
     "langchain-openai>=1,<2",
     "langchain-text-splitters>=1,<2",
+    "langgraph>=1,<2",
     "pydantic>=2,<3",
     "python-dotenv>=1,<2",
     "sentence-transformers>=5,<6",

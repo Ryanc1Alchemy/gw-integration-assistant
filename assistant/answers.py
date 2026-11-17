@@ -100,8 +100,7 @@ SYSTEM_PROMPT = (
 def format_sources(sources: list[Hit]) -> str:
     """The sources as numbered blocks, ready to put in a prompt."""
     return "\n\n".join(
-        f"[Source {number}]\n{hit.piece.page_content}"
-        for number, hit in enumerate(sources, 1)
+        f"[Source {number}]\n{hit.text}" for number, hit in enumerate(sources, 1)
     )
 
 
@@ -163,7 +162,7 @@ def check_draft(draft: AnswerDraft, source_count: int) -> list[str]:
 
 def _citation(number: int, hit: Hit) -> Citation:
     """A citation for one retrieved piece, taken from its real labels and text."""
-    body = hit.piece.page_content.split("\n\n", 1)[-1]
+    body = hit.text.split("\n\n", 1)[-1]
     return Citation(number=number, text=body, **hit.citation)
 
 
