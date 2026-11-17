@@ -13,7 +13,7 @@ from assistant.rag import build_index
 from assistant.retrieval import LocalRetriever
 from assistant.retriever import CrossReleaseError, Hit, RetrievalResult
 from tests.fake_embeddings import FakeEmbeddings
-from tests.test_agent_routing import FakeChatModel, label
+from tests.test_agent_routing import FakeChatModel, FakeClaims, invoke, label
 
 PRODUCT = "Guidewire ClaimCenter"
 CURRENT = "Kufri 2024.1"
@@ -78,8 +78,9 @@ def ask(
 ):
     """One turn through the graph. The first scripted result is the classification."""
     model = model or FakeChatModel(*scripted)
-    graph = graph or build_graph(model, retriever)
-    state = graph.invoke(
+    graph = graph or build_graph(model, retriever, FakeClaims())
+    state = invoke(
+        graph,
         {"messages": [HumanMessage(question)], "product": PRODUCT, "release": release},
         {"configurable": {"thread_id": thread}},
     )
@@ -187,7 +188,7 @@ def test_the_answer_is_added_to_the_conversation_and_seen_on_the_next_turn(
 ) -> None:
     """The reply is kept in the thread's messages, and the next classification can see it."""
     model = FakeChatModel(label("doc_question"), draft(), label("claim_summary"))
-    graph = build_graph(model, retriever)
+    graph = build_graph(model, retriever, FakeClaims())
     first, _ = ask(retriever, graph=graph, model=model)
     ask(retriever, question="and CLM-2024-001?", graph=graph, model=model)
     assert isinstance(first["messages"][-1], AIMessage)
@@ -211,11 +212,9 @@ def test_a_blank_message_is_unsupported_with_no_model_call(retriever) -> None:
     assert model.calls == [] and spy.calls == []
 
 
-@pytest.mark.parametrize("intent", ["claim_summary", "create_activity"])
-def test_the_claim_and_activity_routes_are_still_placeholders(
-    retriever, intent: str
-) -> None:
-    """They record the route, add no answer to the chat and do not search the documents."""
+def test_the_activity_route_is_still_a_placeholder(retriever) -> None:
+    """It records the route, adds no answer to the chat and does not search the documents."""
+    intent = "create_activity"
     spy = RecordingRetriever(retriever)
     state, _ = ask(spy, label(intent, "CLM-2024-001"), question="CLM-2024-001")
     assert state["result"]["route"] == intent

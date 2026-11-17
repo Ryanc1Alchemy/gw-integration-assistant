@@ -7,8 +7,10 @@ One workflow with deterministic routing (not several agents):
 ``classify`` first checks, in plain code, that the selected release is one the trainer lists, and
 rejects an unknown one before the model is called. Then the model labels the message with an
 intent (and a claim ID, if the user typed one). Plain code decides the route from that label.
-``doc_question`` answers from the selected release's documentation with checked citations. The
-claim and activity nodes are placeholders that only record their route; later branches fill them in.
+``doc_question`` answers from the selected release's documentation with checked citations.
+``claim_summary`` reads the claim through the ``ClaimSource`` and summarises only its fields. The
+activity node is a placeholder that only records its route; later branches fill it in. The claim
+node is async (the MCP client is), so the graph is run with ``await graph.ainvoke(...)``.
 
 The graph depends only on what is passed to ``build_graph``: a chat model and a ``Retriever``.
 It imports no vector store and no OpenAI code, so tests pass fakes and the search backend can be
@@ -34,6 +36,8 @@ from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel, Field
 
 from assistant.answers import LlmDrafter, answer_question
+from assistant.claim_source import ClaimSource
+from assistant.claims import Fact, LlmNarrator, claim_facts, narrate_claim, render_claim
 from assistant.retriever import Retriever
 from contracts.releases import UnknownReleaseError, resolve_release
 
@@ -69,7 +73,12 @@ class Result(TypedDict):
 
     route: str
     message: str
-    status: NotRequired[str]  # a documentation answer's status, for example "ok"
+    status: NotRequired[str]  # the answer's or lookup's status, for example "ok"
+    claim: NotRequired[dict[str, Any]]  # a claim's fields exactly as the API holds them
+    facts: NotRequired[
+        list[dict[str, str]]
+    ]  # labelled facts built by code from the claim's fields
+    narrative: NotRequired[str | None]  # the checked AI wording of the notes, if any
     citations: NotRequired[
         list[dict[str, Any]]
     ]  # its numbered sources, with their text
@@ -179,6 +188,51 @@ def make_doc_question(llm: BaseChatModel, retriever: Retriever):
     return doc_question
 
 
+NEEDS_CLAIM_ID_MESSAGE = (
+    "Which claim do you mean? Please give a claim ID, for example CLM-2024-001."
+)
+
+
+def _claim_reply(
+    status: str,
+    message: str,
+    claim: dict[str, Any] | None = None,
+    facts: list[Fact] | None = None,
+    narrative: str | None = None,
+) -> dict[str, Any]:
+    """A claim_summary result, also added to the conversation."""
+    result: dict[str, Any] = {
+        "route": "claim_summary",
+        "message": message,
+        "status": status,
+    }
+    if claim is not None:
+        result["claim"] = claim
+        result["facts"] = [asdict(fact) for fact in facts or []]
+        result["narrative"] = narrative
+    return {"messages": [AIMessage(message)], "result": result}
+
+
+def make_claim_summary(llm: BaseChatModel, claims: ClaimSource):
+    """The claim_summary node: read the claim, show code-built facts, add one checked retelling."""
+    narrator = LlmNarrator(llm)
+
+    async def claim_summary(state: AgentState) -> dict[str, Any]:
+        claim_id = state.get("claim_id")
+        if not claim_id:
+            return _claim_reply("needs_claim_id", NEEDS_CLAIM_ID_MESSAGE)
+        lookup = await claims.get_claim(claim_id, state["release"])
+        if lookup.status != "ok" or lookup.claim is None:
+            status = "not_found" if lookup.status == "not_found" else "lookup_failed"
+            return _claim_reply(status, lookup.message)
+        facts = claim_facts(lookup.claim)
+        outcome = narrate_claim(narrator, lookup.claim, state["release"])
+        text = render_claim(lookup.claim, facts, outcome.text)
+        return _claim_reply(outcome.status, text, lookup.claim, facts, outcome.text)
+
+    return claim_summary
+
+
 def _placeholder(route: str, message: str):
     """A node that only records which route was taken. Later branches replace it."""
 
@@ -192,20 +246,19 @@ def _placeholder(route: str, message: str):
 def build_graph(
     llm: BaseChatModel,
     retriever: Retriever,
+    claims: ClaimSource,
     checkpointer: BaseCheckpointSaver | None = None,
 ) -> CompiledStateGraph:
     """Build the routing graph from the dependencies it is given.
 
-    The model and the retriever are used by ``doc_question``. A conversation is kept per
-    ``thread_id``, passed as ``config={"configurable": {"thread_id": ...}}``.
+    The model and the retriever are used by ``doc_question``; the model and ``claims`` by
+    ``claim_summary``. A conversation is kept per ``thread_id``, passed as
+    ``config={"configurable": {"thread_id": ...}}``. Run it with ``await graph.ainvoke(...)``.
     """
     graph = StateGraph(AgentState)
     graph.add_node("classify", make_classify(llm))
     graph.add_node("doc_question", make_doc_question(llm, retriever))
-    graph.add_node(
-        "claim_summary",
-        _placeholder("claim_summary", "Route: claim summary (not built yet)."),
-    )
+    graph.add_node("claim_summary", make_claim_summary(llm, claims))
     graph.add_node(
         "create_activity",
         _placeholder("create_activity", "Route: create activity (not built yet)."),

@@ -32,9 +32,7 @@ def _utc_now() -> datetime:
 
 
 def _tool_message(error: MockApiError) -> str:
-    """The message the assistant sees when the mock API refuses a request."""
-    if error.code == "CLAIM_NOT_FOUND":
-        return error.message
+    """The message the assistant sees when the mock API refuses a request, ending with its code."""
     return f"{error.message} [{error.code}]"
 
 

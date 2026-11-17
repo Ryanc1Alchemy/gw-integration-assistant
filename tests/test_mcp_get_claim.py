@@ -109,7 +109,9 @@ async def test_an_unknown_claim_is_a_plain_tool_error_not_fake_data(server) -> N
     """The assistant gets a clear 'not found' error and no claim."""
     with pytest.raises(ToolError) as raised:
         await get_claim(server, "CLM-2024-999")
-    assert str(raised.value) == "No claim with ID 'CLM-2024-999' exists."
+    assert (
+        str(raised.value) == "No claim with ID 'CLM-2024-999' exists. [CLAIM_NOT_FOUND]"
+    )
 
 
 async def test_an_unknown_release_is_refused_before_any_request_is_made(

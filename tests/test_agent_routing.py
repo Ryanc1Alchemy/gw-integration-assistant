@@ -1,5 +1,6 @@
 """Tests for the agent's routing graph. The model is a scripted fake: no OpenAI call, no key read."""
 
+import asyncio
 import subprocess
 import sys
 from pathlib import Path
@@ -8,6 +9,7 @@ from typing import Any
 import pytest
 from langchain_core.messages import HumanMessage
 
+from assistant.claim_source import ClaimLookup
 from assistant.graph import (
     UNSUPPORTED_MESSAGE,
     Classification,
@@ -53,6 +55,22 @@ class FakeRetriever:
         return RetrievalResult("no_documentation_for_release", product, release, [])
 
 
+class FakeClaims:
+    """A claim source that finds nothing, so routing tests never need a summary from the model."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    async def get_claim(self, claim_id: str, release: str) -> ClaimLookup:
+        self.calls.append((claim_id, release))
+        return ClaimLookup("not_found", None, f"No claim with ID {claim_id!r} exists.")
+
+
+def invoke(graph: Any, state: dict, config: dict) -> dict:
+    """Run the graph. The claim node is async, so every route is run with ainvoke."""
+    return asyncio.run(graph.ainvoke(state, config))
+
+
 def label(intent: str, claim_id: str | None = None) -> Classification:
     """A scripted classification."""
     return Classification(intent=intent, claim_id=claim_id)
@@ -68,8 +86,9 @@ def run(
 ):
     """Send one message through a fresh graph (or the one given) and return the final state."""
     model = model or FakeChatModel(scripted)
-    graph = graph or build_graph(model, FakeRetriever())
-    state = graph.invoke(
+    graph = graph or build_graph(model, FakeRetriever(), FakeClaims())
+    state = invoke(
+        graph,
         {"messages": [HumanMessage(text)], "product": PRODUCT, "release": release},
         {"configurable": {"thread_id": thread}},
     )
@@ -176,9 +195,9 @@ def test_an_intent_outside_the_four_is_refused() -> None:
 def test_state_is_kept_per_thread_across_two_invocations() -> None:
     """The same thread_id remembers earlier messages; a different thread starts fresh."""
     model = FakeChatModel(
-        label("claim_summary"), label("claim_summary"), label("claim_summary")
+        label("create_activity"), label("create_activity"), label("create_activity")
     )
-    graph = build_graph(model, FakeRetriever())
+    graph = build_graph(model, FakeRetriever(), FakeClaims())
     first, _ = run("first question", None, graph=graph, model=model)
     second, _ = run("second question", None, graph=graph, model=model)
     other, _ = run("other thread", None, graph=graph, model=model, thread="t2")
@@ -197,7 +216,7 @@ def test_state_is_kept_per_thread_across_two_invocations() -> None:
 def test_a_new_turn_does_not_keep_the_last_turns_claim_id() -> None:
     """A claim ID from one turn is not carried into a turn that has none."""
     model = FakeChatModel(label("claim_summary", "CLM-2024-001"), label("doc_question"))
-    graph = build_graph(model, FakeRetriever())
+    graph = build_graph(model, FakeRetriever(), FakeClaims())
     first, _ = run("Summarise CLM-2024-001", None, graph=graph, model=model)
     second, _ = run("How do tokens work?", None, graph=graph, model=model)
     assert first["claim_id"] == "CLM-2024-001"
@@ -207,7 +226,7 @@ def test_a_new_turn_does_not_keep_the_last_turns_claim_id() -> None:
 def test_a_rejected_turn_is_not_followed_by_a_stale_route() -> None:
     """After a good turn, an unknown release gives a rejection, not the earlier intent's route."""
     model = FakeChatModel(label("doc_question"))
-    graph = build_graph(model, FakeRetriever())
+    graph = build_graph(model, FakeRetriever(), FakeClaims())
     run("first", None, graph=graph, model=model)
     state, _ = run("again", None, graph=graph, model=model, release="Nope 1.0")
     assert state["result"]["route"] == "rejected"
@@ -220,7 +239,7 @@ def test_the_graph_works_with_a_retriever_that_is_not_the_local_store() -> None:
     fake = FakeRetriever()
     assert isinstance(fake, Retriever)
     model = FakeChatModel(label("doc_question"))
-    state, _ = run("q", None, graph=build_graph(model, fake), model=model)
+    state, _ = run("q", None, graph=build_graph(model, fake, FakeClaims()), model=model)
     assert state["result"]["route"] == "doc_question"
     assert fake.calls == [
         ("q", PRODUCT, CURRENT)
