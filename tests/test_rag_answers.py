@@ -13,7 +13,7 @@ from assistant.answers import (
     check_draft,
 )
 from assistant.rag import build_index, split_docs
-from assistant.retrieval import retrieve
+from assistant.retrieval import DEFAULT_K, LocalRetriever, retrieve
 from contracts.releases import UnknownReleaseError
 from data_pack.loaders import DocExcerpt, DocSection, load_docs
 from tests.fake_embeddings import FakeEmbeddings
@@ -77,8 +77,11 @@ def store() -> InMemoryVectorStore:
 
 
 def ask(drafter, store, question: str = QUESTION, release: str = CURRENT, **kwargs):
-    """Answer a question for the example product."""
-    return answer_question(drafter, store, question, PRODUCT, release, **kwargs)
+    """Answer a question for the example product, searching the local index."""
+    k = kwargs.pop("k", DEFAULT_K)
+    return answer_question(
+        drafter, LocalRetriever(store, k=k), question, PRODUCT, release, **kwargs
+    )
 
 
 def test_a_good_answer_is_shown_with_citations_built_from_the_real_pieces(
@@ -274,7 +277,7 @@ def test_golden_cases_g04_and_g05_releases_without_documents(
     drafter = ScriptedDrafter()
     answer = answer_question(
         drafter,
-        build_index(FakeEmbeddings()),
+        LocalRetriever(build_index(FakeEmbeddings())),
         case["input"]["question"],
         PRODUCT,
         case["release"],

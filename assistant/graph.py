@@ -7,17 +7,25 @@ One workflow with deterministic routing (not several agents):
 ``classify`` first checks, in plain code, that the selected release is one the trainer lists, and
 rejects an unknown one before the model is called. Then the model labels the message with an
 intent (and a claim ID, if the user typed one). Plain code decides the route from that label.
-The three working nodes are placeholders that only record their route; later branches fill them in.
+``doc_question`` answers from the selected release's documentation with checked citations. The
+claim and activity nodes are placeholders that only record their route; later branches fill them in.
 
 The graph depends only on what is passed to ``build_graph``: a chat model and a ``Retriever``.
 It imports no vector store and no OpenAI code, so tests pass fakes and the search backend can be
 swapped without touching this file.
 """
 
-from typing import Annotated, Any, Literal, TypedDict
+from dataclasses import asdict
+from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AnyMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import (
+    AIMessage,
+    AnyMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+)
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -25,6 +33,7 @@ from langgraph.graph.message import add_messages
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel, Field
 
+from assistant.answers import LlmDrafter, answer_question
 from assistant.retriever import Retriever
 from contracts.releases import UnknownReleaseError, resolve_release
 
@@ -56,10 +65,14 @@ class Classification(BaseModel):
 
 
 class Result(TypedDict):
-    """What the UI shows for a turn. Later branches add the answer, citations, draft and so on."""
+    """What the UI shows for a turn. Later branches add the claim, draft and so on."""
 
     route: str
     message: str
+    status: NotRequired[str]  # a documentation answer's status, for example "ok"
+    citations: NotRequired[
+        list[dict[str, Any]]
+    ]  # its numbered sources, with their text
 
 
 class AgentState(TypedDict, total=False):
@@ -120,9 +133,8 @@ def make_classify(llm: BaseChatModel):
                 "result": {"route": "rejected", "message": str(error)},
             }
         messages = state["messages"]
-        latest_user_text(
-            messages
-        )  # fails clearly, before any model call, if there is none
+        if not latest_user_text(messages).strip():  # nothing to classify: no model call
+            return {"release": release, "intent": "unsupported", "claim_id": None}
         label = _to_classification(
             structured.invoke([SystemMessage(CLASSIFY_PROMPT), *messages])
         )
@@ -142,6 +154,31 @@ def route_by_intent(state: AgentState) -> str:
     return intent if intent else END
 
 
+def make_doc_question(llm: BaseChatModel, retriever: Retriever):
+    """The doc_question node: search the selected release, draft, check the citations, then show."""
+    drafter = LlmDrafter(llm)
+
+    def doc_question(state: AgentState) -> dict[str, Any]:
+        answer = answer_question(
+            drafter,
+            retriever,
+            latest_user_text(state["messages"]),
+            state["product"],
+            state["release"],
+        )
+        return {
+            "messages": [AIMessage(answer.text)],
+            "result": {
+                "route": "doc_question",
+                "message": answer.text,
+                "status": answer.status,
+                "citations": [asdict(citation) for citation in answer.citations],
+            },
+        }
+
+    return doc_question
+
+
 def _placeholder(route: str, message: str):
     """A node that only records which route was taken. Later branches replace it."""
 
@@ -159,18 +196,12 @@ def build_graph(
 ) -> CompiledStateGraph:
     """Build the routing graph from the dependencies it is given.
 
-    ``retriever`` is not used yet; ``feature/agent-doc-qa`` uses it. A conversation is kept per
+    The model and the retriever are used by ``doc_question``. A conversation is kept per
     ``thread_id``, passed as ``config={"configurable": {"thread_id": ...}}``.
     """
-    del (
-        retriever
-    )  # accepted now so the signature is final; the doc_question node will use it
     graph = StateGraph(AgentState)
     graph.add_node("classify", make_classify(llm))
-    graph.add_node(
-        "doc_question",
-        _placeholder("doc_question", "Route: documentation question (not built yet)."),
-    )
+    graph.add_node("doc_question", make_doc_question(llm, retriever))
     graph.add_node(
         "claim_summary",
         _placeholder("claim_summary", "Route: claim summary (not built yet)."),

@@ -176,7 +176,7 @@ def test_an_intent_outside_the_four_is_refused() -> None:
 def test_state_is_kept_per_thread_across_two_invocations() -> None:
     """The same thread_id remembers earlier messages; a different thread starts fresh."""
     model = FakeChatModel(
-        label("doc_question"), label("doc_question"), label("doc_question")
+        label("claim_summary"), label("claim_summary"), label("claim_summary")
     )
     graph = build_graph(model, FakeRetriever())
     first, _ = run("first question", None, graph=graph, model=model)
@@ -216,13 +216,15 @@ def test_a_rejected_turn_is_not_followed_by_a_stale_route() -> None:
 
 
 def test_the_graph_works_with_a_retriever_that_is_not_the_local_store() -> None:
-    """Only the Retriever interface is needed: a fake backend is accepted and routing works."""
+    """Only the Retriever interface is needed: a fake backend is searched and routing works."""
     fake = FakeRetriever()
     assert isinstance(fake, Retriever)
     model = FakeChatModel(label("doc_question"))
     state, _ = run("q", None, graph=build_graph(model, fake), model=model)
     assert state["result"]["route"] == "doc_question"
-    assert fake.calls == []  # routing does not search; the doc Q&A branch will
+    assert fake.calls == [
+        ("q", PRODUCT, CURRENT)
+    ]  # the doc node searched through the interface
 
 
 def test_the_local_search_satisfies_the_interface_and_returns_what_retrieve_returns() -> (

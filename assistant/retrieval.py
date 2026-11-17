@@ -11,7 +11,13 @@ from typing import Any
 from langchain_core.documents import Document
 from langchain_core.vectorstores import InMemoryVectorStore
 
-from assistant.retriever import Hit, RetrievalResult, Retriever, Status
+from assistant.retriever import (
+    CrossReleaseError,
+    Hit,
+    RetrievalResult,
+    Retriever,
+    Status,
+)
 from contracts.releases import resolve_release
 
 DEFAULT_K = 4
@@ -28,10 +34,6 @@ __all__ = [
     "indexed_releases",
     "retrieve",
 ]
-
-
-class CrossReleaseError(RuntimeError):
-    """The search returned a piece from another product or release. This is a bug, so nothing is returned."""
 
 
 def _hit(piece: Document, score: float) -> Hit:

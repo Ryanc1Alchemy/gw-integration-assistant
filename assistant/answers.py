@@ -16,10 +16,9 @@ from typing import Literal, Protocol
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
-from langchain_core.vectorstores import InMemoryVectorStore
 from pydantic import BaseModel, Field
 
-from assistant.retrieval import DEFAULT_K, Hit, retrieve
+from assistant.retriever import CrossReleaseError, Hit, Retriever
 
 MAX_ATTEMPTS = 2
 _MARKER = re.compile(r"\[(\d+)\]")
@@ -180,16 +179,23 @@ def _fixed(
 
 def answer_question(
     drafter: Drafter,
-    store: InMemoryVectorStore,
+    retriever: Retriever,
     question: str,
     product: str,
     release: str,
-    k: int = DEFAULT_K,
     max_attempts: int = MAX_ATTEMPTS,
 ) -> Answer:
-    """Answer a question from the selected product and release only, or say clearly why not."""
-    result = retrieve(store, question, product, release, k=k)
+    """Answer a question from the selected product and release only, or say clearly why not.
+
+    Whatever search backend the retriever uses, every piece it returns must belong to the selected
+    product and release; if one does not, ``CrossReleaseError`` is raised and no answer is shown.
+    """
+    result = retriever.retrieve(question, product, release)
     release = result.release
+    if any(hit.product != product or hit.release != release for hit in result.hits):
+        raise CrossReleaseError(
+            f"The search returned a piece from outside {product} {release}, so no answer is given."
+        )
     if result.status == "no_documentation_for_release":
         return _fixed(
             "no_documentation_for_release",
