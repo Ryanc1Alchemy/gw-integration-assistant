@@ -87,7 +87,7 @@ def trainer_only_store() -> InMemoryVectorStore:
 
 def doc_ids(result) -> list[str]:
     """The document IDs of a result's hits, best first."""
-    return [hit.piece.metadata["doc_id"] for hit in result.hits]
+    return [hit.doc_id for hit in result.hits]
 
 
 def test_without_the_filter_the_wrong_releases_piece_would_rank_first(store) -> None:
@@ -115,7 +115,7 @@ def test_the_older_release_returns_only_its_own_piece(store) -> None:
     result = retrieve(store, QUESTION, PRODUCT, OLDER)
     assert result.status == "ok"
     assert doc_ids(result) == ["test_older_release"]
-    assert "1800" in result.hits[0].piece.page_content
+    assert "1800" in result.hits[0].text
 
 
 @pytest.mark.parametrize(
@@ -131,8 +131,8 @@ def test_every_hit_always_belongs_to_the_selected_product_and_release(
     assert result.status == "ok"
     assert result.hits
     for hit in result.hits:
-        assert hit.piece.metadata["product"] == product
-        assert hit.piece.metadata["release"] == release
+        assert hit.product == product
+        assert hit.release == release
 
 
 def test_a_different_product_with_the_same_release_is_excluded(store) -> None:
@@ -165,7 +165,8 @@ def test_each_hit_carries_everything_needed_to_cite_it(store) -> None:
     for hit in retrieve(store, QUESTION, PRODUCT, CURRENT).hits:
         citation = hit.citation
         assert set(citation) == {"product", "release", "doc_id", "title", "section"}
-        assert citation == {key: hit.piece.metadata[key] for key in citation}
+        stored = {e["text"]: e["metadata"] for e in store.store.values()}
+        assert citation == {key: stored[hit.text][key] for key in citation}
         assert citation["release"] == CURRENT
 
 

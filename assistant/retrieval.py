@@ -6,47 +6,46 @@ release's pieces would have ranked higher. A final guard refuses to return anyth
 product or release, so a mixed answer is impossible even if the filter were ever to fail.
 """
 
-from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
 from langchain_core.documents import Document
 from langchain_core.vectorstores import InMemoryVectorStore
 
+from assistant.retriever import Hit, RetrievalResult, Retriever, Status
 from contracts.releases import resolve_release
 
 DEFAULT_K = 4
-Status = Literal["ok", "no_documentation_for_release"]
+
+__all__ = [
+    "DEFAULT_K",
+    "CrossReleaseError",
+    "Hit",
+    "LocalRetriever",
+    "RetrievalResult",
+    "Retriever",
+    "Status",
+    "indexed_products",
+    "indexed_releases",
+    "retrieve",
+]
 
 
 class CrossReleaseError(RuntimeError):
     """The search returned a piece from another product or release. This is a bug, so nothing is returned."""
 
 
-@dataclass(frozen=True)
-class Hit:
-    """One search result: the piece, how similar it is to the question, and where it came from."""
-
-    piece: Document
-    score: float
-
-    @property
-    def citation(self) -> dict[str, str]:
-        """The facts needed to cite this piece."""
-        meta = self.piece.metadata
-        return {
-            key: meta[key]
-            for key in ("product", "release", "doc_id", "title", "section")
-        }
-
-
-@dataclass(frozen=True)
-class RetrievalResult:
-    """The outcome of a search: a status, the product and release searched, and the hits."""
-
-    status: Status
-    product: str
-    release: str
-    hits: list[Hit]
+def _hit(piece: Document, score: float) -> Hit:
+    """Turn a stored piece into the provider-neutral Hit the rest of the assistant uses."""
+    meta = piece.metadata
+    return Hit(
+        text=piece.page_content,
+        product=meta["product"],
+        release=meta["release"],
+        doc_id=meta["doc_id"],
+        title=meta["title"],
+        section=meta["section"],
+        score=score,
+    )
 
 
 def _metadata(store: InMemoryVectorStore) -> list[dict[str, Any]]:
@@ -107,5 +106,17 @@ def retrieve(
             f"The search returned a piece from outside {product} {release}, so no answer is given."
         )
     return RetrievalResult(
-        "ok", product, release, [Hit(piece, score) for piece, score in results]
+        "ok", product, release, [_hit(piece, score) for piece, score in results]
     )
+
+
+class LocalRetriever:
+    """The local in-memory search, behind the Retriever interface the agent uses."""
+
+    def __init__(self, store: InMemoryVectorStore, k: int = DEFAULT_K) -> None:
+        self._store = store
+        self._k = k
+
+    def retrieve(self, question: str, product: str, release: str) -> RetrievalResult:
+        """Search the local index for this product and release only."""
+        return retrieve(self._store, question, product, release, k=self._k)

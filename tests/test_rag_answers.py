@@ -104,7 +104,7 @@ def test_a_good_answer_is_shown_with_citations_built_from_the_real_pieces(
             hit.citation["release"],
             hit.citation["product"],
         )
-        assert citation.text and citation.text in hit.piece.page_content
+        assert citation.text and citation.text in hit.text
 
 
 def test_a_citation_number_picks_the_matching_retrieved_piece(store) -> None:
@@ -114,7 +114,7 @@ def test_a_citation_number_picks_the_matching_retrieved_piece(store) -> None:
         ScriptedDrafter(good("It is in the third source [3].", cited=[3])), store
     )
     assert [c.number for c in answer.citations] == [3]
-    bodies = [hit.piece.page_content.split(chr(10) * 2, 1)[1] for hit in hits]
+    bodies = [hit.text.split(chr(10) * 2, 1)[1] for hit in hits]
     assert len(set(bodies)) == len(
         bodies
     )  # the pieces really are different from each other
@@ -135,7 +135,7 @@ def test_the_drafter_only_ever_sees_the_selected_releases_pieces(store) -> None:
     sources = drafter.calls[0]["sources"]
     assert len(sources) == 4
     assert {hit.citation["release"] for hit in sources} == {CURRENT}
-    assert not any("1800" in hit.piece.page_content for hit in sources)
+    assert not any("1800" in hit.text for hit in sources)
     assert drafter.calls[0]["release"] == CURRENT
 
 

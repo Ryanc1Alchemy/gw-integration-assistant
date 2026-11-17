@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from langchain_core.documents import Document
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from assistant import llm as llm_module
@@ -19,14 +18,15 @@ KEY = "not-a-real-key-for-tests-123456"
 
 def hit(text: str, section: str = "1. Tokens") -> Hit:
     """A retrieved piece with the labels the prompt uses."""
-    meta = {
-        "product": "Guidewire ClaimCenter",
-        "release": "Kufri 2024.1",
-        "doc_id": "doc3",
-        "title": "Auth",
-        "section": section,
-    }
-    return Hit(Document(page_content=f"Auth - {section}\n\n{text}", metadata=meta), 0.5)
+    return Hit(
+        text=f"Auth - {section}\n\n{text}",
+        product="Guidewire ClaimCenter",
+        release="Kufri 2024.1",
+        doc_id="doc3",
+        title="Auth",
+        section=section,
+        score=0.5,
+    )
 
 
 class FakeStructuredLlm:
