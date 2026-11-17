@@ -24,7 +24,7 @@ from mcp_server.mock_client import MockApiClient
 from mcp_server.server import build_server
 from tests.helpers import CLIENT_ID, CLIENT_SECRET, login
 from tests.test_activity_draft import make_draft
-from tests.test_agent_routing import FakeChatModel, FakeRetriever, label
+from tests.test_agent_routing import FakeChatModel, FakeCreator, FakeRetriever, label
 
 GOLDEN = {
     case["id"]: case
@@ -187,6 +187,7 @@ async def run_route(app: FastAPI, request: str, claim_id: str, *drafts: Any):
         FakeRetriever(),
         McpClaimSource(client),
         McpActivityChecker(client),
+        FakeCreator(),
         today=lambda: date(2026, 11, 1),
     )
     state = await graph.ainvoke(

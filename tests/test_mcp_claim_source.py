@@ -19,7 +19,13 @@ from data_pack.loaders import DATA_DIR, load_json
 from mcp_server.mock_client import MockApiClient
 from mcp_server.server import build_server
 from tests.helpers import CLIENT_ID, CLIENT_SECRET, FakeClock
-from tests.test_agent_routing import FakeChatModel, FakeChecker, FakeRetriever, label
+from tests.test_agent_routing import (
+    FakeChatModel,
+    FakeChecker,
+    FakeCreator,
+    FakeRetriever,
+    label,
+)
 from tests.test_claim_summary import GOOD, narrative
 
 RAW_CLAIMS: list[dict[str, Any]] = load_json(DATA_DIR / "claims.json")
@@ -91,7 +97,7 @@ async def test_the_claim_summary_route_works_end_to_end_through_the_mcp_tool(
         label("claim_summary", "CLM-2024-001"),
         narrative(),
     )
-    graph = build_graph(model, FakeRetriever(), source, FakeChecker())
+    graph = build_graph(model, FakeRetriever(), source, FakeChecker(), FakeCreator())
     state = await graph.ainvoke(
         {
             "messages": [HumanMessage("Summarise claim CLM-2024-001")],
@@ -111,7 +117,7 @@ async def test_an_unknown_claim_end_to_end_is_not_found_and_not_summarised(
     source,
 ) -> None:
     model = FakeChatModel(label("claim_summary", "CLM-2024-999"))
-    graph = build_graph(model, FakeRetriever(), source, FakeChecker())
+    graph = build_graph(model, FakeRetriever(), source, FakeChecker(), FakeCreator())
     state = await graph.ainvoke(
         {
             "messages": [HumanMessage("Summarise claim CLM-2024-999")],
