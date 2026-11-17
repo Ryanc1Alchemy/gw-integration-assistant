@@ -12,6 +12,10 @@ from typing import Literal, Protocol, runtime_checkable
 Status = Literal["ok", "no_documentation_for_release"]
 
 
+class CrossReleaseError(RuntimeError):
+    """A piece from another product or release came back. This is a bug, so nothing is returned."""
+
+
 @dataclass(frozen=True)
 class Hit:
     """One search result: the text of the piece, where it came from, and how similar it is."""

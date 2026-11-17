@@ -15,6 +15,7 @@ from collections.abc import Callable, Sequence
 from langchain_core.vectorstores import InMemoryVectorStore
 
 from assistant.answers import Answer, Drafter, answer_question
+from assistant.retrieval import LocalRetriever
 from contracts.releases import UnknownReleaseError, latest_release
 
 DEFAULT_PRODUCT = "Guidewire ClaimCenter"
@@ -61,7 +62,7 @@ def main(
         drafter = drafter or LlmDrafter(get_llm())
     try:
         answer = answer_question(
-            drafter, store, args.question, args.product, args.release
+            drafter, LocalRetriever(store), args.question, args.product, args.release
         )
     except (UnknownReleaseError, ValueError) as error:
         out(f"Error: {error}")
