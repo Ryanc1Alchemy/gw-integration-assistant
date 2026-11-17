@@ -19,6 +19,8 @@ LABELS = {
     "section",
     "chunk_index",
     "chunk_count",
+    "block",
+    "block_id",
 }
 
 

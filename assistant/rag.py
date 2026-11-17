@@ -11,6 +11,9 @@ How a section is cut matters for search quality, and was tuned against the real 
 * A markdown table is split **by row, repeating the header row with each row**. Cut by size
   instead, the rows lose their column names and many rows blur into one vector. With the real
   model this moved the answer to "what values can activityType have?" from rank 7 to rank 2.
+* Every table row is labelled with the table it came from (``block`` and ``block_id``), so a
+  search can bring back the rest of the table. A question such as "which fields are required?"
+  needs every row, not just the few that rank best.
 * Horizontal rules (``---``) between sections are dropped, because they are not content.
 
 The trainer's files are never changed; only these derived pieces are.
@@ -59,17 +62,28 @@ def _blocks(text: str) -> list[tuple[str, list[str]]]:
     return blocks
 
 
-def _section_parts(text: str, splitter: RecursiveCharacterTextSplitter) -> list[str]:
-    """The pieces of one section's text: prose split by size, tables split by row with the header."""
-    parts: list[str] = []
-    for kind, lines in _blocks(text):
+def _section_parts(
+    text: str, splitter: RecursiveCharacterTextSplitter
+) -> list[tuple[str, str, int]]:
+    """The pieces of one section's text, each as (text, kind, block number).
+
+    Prose is split by size and tables by row with the header. The kind is "table" or "text", and
+    the block number says which run of lines in the section the piece came from, so all the rows of
+    one table share it.
+    """
+    parts: list[tuple[str, str, int]] = []
+    for number, (kind, lines) in enumerate(_blocks(text)):
         if kind == "table" and len(lines) >= 3 and _is_separator_row(lines[1]):
             header = lines[:2]
-            parts.extend("\n".join([*header, row]) for row in lines[2:])
+            parts.extend(
+                ("\n".join([*header, row]), "table", number) for row in lines[2:]
+            )
         else:
             body = "\n".join(lines).strip()
             if body:
-                parts.extend(splitter.split_text(body))
+                parts.extend(
+                    (piece, "text", number) for piece in splitter.split_text(body)
+                )
     return parts
 
 
@@ -81,7 +95,8 @@ def split_docs(
     """Cut documents into labelled pieces, in document and section order.
 
     Every piece starts with its document title and section heading, so it makes sense on its own,
-    and carries the labels product, release, doc_id, title, section, chunk_index and chunk_count.
+    and carries the labels product, release, doc_id, title, section, chunk_index, chunk_count,
+    block ("table" or "text") and block_id (the run of lines in the section it came from).
     """
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=chunk_size, chunk_overlap=chunk_overlap
@@ -90,7 +105,7 @@ def split_docs(
     for doc in docs:
         for section in doc.sections:
             parts = _section_parts(section.text, splitter)
-            for index, part in enumerate(parts):
+            for index, (part, block, block_id) in enumerate(parts):
                 pieces.append(
                     Document(
                         page_content=f"{doc.title} - {section.heading}\n\n{part}",
@@ -102,6 +117,8 @@ def split_docs(
                             "section": section.heading,
                             "chunk_index": index,
                             "chunk_count": len(parts),
+                            "block": block,
+                            "block_id": block_id,
                         },
                     )
                 )

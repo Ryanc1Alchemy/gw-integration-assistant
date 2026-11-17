@@ -9,6 +9,7 @@ from langchain_core.vectorstores import InMemoryVectorStore
 from assistant.rag import build_index, split_docs
 from assistant.retrieval import (
     DEFAULT_K,
+    MAX_HITS,
     CrossReleaseError,
     indexed_products,
     indexed_releases,
@@ -104,7 +105,7 @@ def test_the_filter_is_applied_before_ranking_so_the_selected_release_still_fill
     """Even though another release ranks first overall, the full set of results is from the selected one."""
     result = retrieve(store, QUESTION, PRODUCT, CURRENT)
     assert result.status == "ok"
-    assert len(result.hits) == DEFAULT_K == 4
+    assert DEFAULT_K == 4 and DEFAULT_K <= len(result.hits) <= MAX_HITS
     assert all(i.startswith("doc") for i in doc_ids(result))
     assert "test_older_release" not in doc_ids(result)
     assert "test_other_product" not in doc_ids(result)
@@ -211,7 +212,7 @@ def test_the_real_index_returns_only_the_current_release_for_a_golden_question(
         trainer_only_store, case["input"]["question"], PRODUCT, case["release"]
     )
     assert result.status == "ok"
-    assert len(result.hits) == 4
+    assert DEFAULT_K <= len(result.hits) <= MAX_HITS
     assert {hit.citation["release"] for hit in result.hits} == {CURRENT}
 
 

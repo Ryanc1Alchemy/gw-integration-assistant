@@ -118,7 +118,7 @@ def test_every_source_the_model_sees_is_from_the_selected_release(retriever) -> 
     """The model is shown the retrieved sources only, all labelled with the selected release."""
     state, model = ask(retriever, label("doc_question"), draft())
     human = model.calls[1][1].content
-    assert f"Release: {CURRENT}" in human and human.count("[Source ") == 4
+    assert f"Release: {CURRENT}" in human and human.count("[Source ") >= 4
     assert {c["release"] for c in state["result"]["citations"]} == {CURRENT}
 
 
