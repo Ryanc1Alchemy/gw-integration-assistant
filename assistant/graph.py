@@ -3,7 +3,8 @@
 One workflow with deterministic routing (not several agents):
 
     START -> classify -> doc_question | claim_summary | draft | unsupported -> END
-    draft -> validate -> (valid or failed) END | retry draft | explain_failure -> END
+    draft -> validate -> retry draft | explain_failure -> END | approval
+    approval -> create -> END   (only if the person approves; otherwise END)
 
 ``classify`` first checks, in plain code, that the selected release is one the trainer lists, and
 rejects an unknown one before the model is called. Then the model labels the message with an
@@ -12,9 +13,12 @@ intent (and a claim ID, if the user typed one). Plain code decides the route fro
 ``claim_summary`` reads the claim through the ``ClaimSource`` and shows its facts. A follow-up
 request goes ``draft`` -> ``validate``: the model drafts the activity, the ``ActivityChecker`` (the
 MCP ``validate_activity`` tool) checks it with fixed rules, an invalid draft is redrafted once with
-the exact errors, and the person is shown a card. Nothing is created in this step; approval and
-creation come later. The claim and activity nodes are async (the MCP client is), so the graph is
-run with ``await graph.ainvoke(...)``.
+the exact errors, and the person is shown a card. A valid draft then pauses at ``approval``
+(``interrupt``). Only the exact answer "approve" goes on to ``create``; anything else writes nothing.
+Plain code, never the model, makes the approval and creates the activity, through an
+``ActivityCreator`` that holds the secret. A repeat with the same Idempotency-Key makes no second
+activity. The claim and activity nodes are async (the MCP client is), so the graph is run with
+``await graph.ainvoke(...)`` and resumed with ``Command(resume="approve")``.
 
 The graph depends only on what is passed to ``build_graph``: a chat model and a ``Retriever``.
 It imports no vector store and no OpenAI code, so tests pass fakes and the search backend can be
@@ -40,21 +44,32 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.types import interrupt
 from pydantic import BaseModel, Field, ValidationError
 
 from assistant.activities import (
     CLAIM_LEVEL_CODES,
     MAX_ATTEMPTS,
+    NOTHING_TO_REPEAT,
     RECENT_REQUESTS,
+    REJECTED_MESSAGE,
     LlmActivityDrafter,
     build_feedback,
     check_draft_text,
     date_note,
+    render_created,
+    render_creation_problem,
     render_failed,
     render_ready,
     render_unavailable,
 )
 from assistant.activity_checker import ActivityChecker, Issue
+from assistant.activity_creator import (
+    UNCERTAIN_MESSAGE,
+    ActivityCreator,
+    CreationResult,
+    new_idempotency_key,
+)
 from assistant.answers import LlmDrafter, answer_question
 from assistant.claim_source import ClaimSource
 from assistant.claims import Fact, LlmNarrator, claim_facts, narrate_claim, render_claim
@@ -106,6 +121,10 @@ class Result(TypedDict):
         dict[str, Any]
     ]  # what the fixed rules found: errors, warnings
     notes: NotRequired[list[str]]  # things to look at twice before approving a draft
+    idempotency_key: NotRequired[str]  # the reference shown on the approval card
+    activity: NotRequired[
+        dict[str, Any]
+    ]  # the created activity, as the API returned it
     citations: NotRequired[
         list[dict[str, Any]]
     ]  # its numbered sources, with their text
@@ -127,7 +146,9 @@ class AgentState(TypedDict, total=False):
     draft_feedback: str | None
     draft_corrections: list[str]
     draft_attempts: int
-    draft_stage: Literal["validate", "retry", "failed", "done"]
+    draft_stage: Literal["validate", "retry", "failed", "approve", "done"]
+    idempotency_key: str | None
+    creation_record: dict[str, Any] | None
     validation: dict[str, Any] | None
 
 
@@ -175,6 +196,8 @@ def _fresh_draft_state() -> dict[str, Any]:
         "draft_attempts": 0,
         "draft_stage": "done",
         "validation": None,
+        "idempotency_key": None,
+        "creation_record": None,
     }
 
 
@@ -301,8 +324,10 @@ def _activity_reply(
     draft: dict[str, Any] | None = None,
     validation: dict[str, Any] | None = None,
     notes: list[str] | None = None,
+    key: str | None = None,
+    activity: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """A create_activity result, also added to the conversation. Nothing here creates anything."""
+    """A create_activity result, also added to the conversation."""
     result: dict[str, Any] = {
         "route": "create_activity",
         "message": message,
@@ -316,6 +341,10 @@ def _activity_reply(
         result["validation"] = validation
     if notes:
         result["notes"] = notes
+    if key:
+        result["idempotency_key"] = key
+    if activity is not None:
+        result["activity"] = activity
     return {"messages": [AIMessage(message)], "result": result}
 
 
@@ -439,13 +468,21 @@ def make_validate(checker: ActivityChecker):
             asked = _recent_requests(state["messages"])
             if (missing := date_note(payload or {}, asked)) is not None:
                 notes.append(missing)
-            message = render_ready(payload or {}, warnings, notes)
+            key = new_idempotency_key()
+            message = render_ready(payload or {}, warnings, notes, key)
             return {
                 **_activity_reply(
-                    "ready_for_approval", message, claim, payload, validation, notes
+                    "ready_for_approval",
+                    message,
+                    claim,
+                    payload,
+                    validation,
+                    notes,
+                    key,
                 ),
                 "validation": validation,
-                "draft_stage": "done",
+                "idempotency_key": key,
+                "draft_stage": "approve",
             }
         claim_level_only = (
             bool(errors)
@@ -464,10 +501,12 @@ def make_validate(checker: ActivityChecker):
 
 
 def route_after_validate(state: AgentState) -> str:
-    """Retry the draft, explain the failure, or end (a valid draft or an unavailable check)."""
+    """Retry the draft, explain the failure, ask for approval, or end (an unavailable check)."""
     stage = state.get("draft_stage")
     if stage == "retry":
         return "draft"
+    if stage == "approve":
+        return "approval"
     return "explain_failure" if stage == "failed" else END
 
 
@@ -493,6 +532,123 @@ def explain_failure(state: AgentState) -> dict[str, Any]:
     )
 
 
+APPROVE = "approve"
+
+
+def _record(state: AgentState) -> dict[str, Any]:
+    """What is needed to create the approved draft, kept so a repeat can use the same reference."""
+    return {
+        "claim_id": state["claim_id"],
+        "release": state["release"],
+        "draft": state["draft"],
+        "idempotency_key": state["idempotency_key"],
+    }
+
+
+def approval(state: AgentState) -> dict[str, Any]:
+    """Pause for a person. Only the exact answer "approve" goes on; anything else writes nothing.
+
+    Nothing happens before the pause, so resuming (which runs this node again from the top) is safe.
+    """
+    decision = interrupt(
+        {
+            "type": "approve_activity",
+            "claim_id": state["claim_id"],
+            "release": state["release"],
+            "draft": state["draft"],
+            "idempotency_key": state["idempotency_key"],
+            "validation": state.get("validation"),
+        }
+    )
+    if decision != APPROVE:
+        return {
+            **_activity_reply(
+                "rejected",
+                REJECTED_MESSAGE,
+                state.get("draft_claim"),
+                state.get("draft"),
+            ),
+            "creation_record": None,
+        }
+    return {"creation_record": _record(state)}
+
+
+def route_after_approval(state: AgentState) -> str:
+    """Create only if the person approved: a record exists only after the exact answer "approve"."""
+    return "create" if state.get("creation_record") else END
+
+
+async def run_creation(
+    creator: ActivityCreator, record: dict[str, Any]
+) -> CreationResult:
+    """Ask the creator to create the approved draft. A crash is reported, never raised."""
+    try:
+        return await creator.create(
+            record["claim_id"],
+            record["release"],
+            record["draft"],
+            record["idempotency_key"],
+        )
+    except Exception:  # the write may or may not have happened; say so plainly
+        return CreationResult("failed", message=UNCERTAIN_MESSAGE)
+
+
+_CREATION_STATUS = {
+    "created": "created",
+    "duplicate": "duplicate",
+    "refused": "create_refused",
+    "failed": "create_failed",
+}
+
+
+def _creation_reply(
+    outcome: CreationResult, record: dict[str, Any], claim: dict[str, Any] | None
+) -> dict[str, Any]:
+    """The reply for one creation attempt, with a card built by code from what the API returned."""
+    if outcome.status == "created" and outcome.activity is not None:
+        message = render_created(outcome.activity, list(outcome.warnings))
+    else:
+        message = render_creation_problem(outcome.status, outcome.message)
+    return _activity_reply(
+        _CREATION_STATUS[outcome.status],
+        message,
+        claim,
+        record["draft"],
+        key=record["idempotency_key"],
+        activity=outcome.activity if outcome.status == "created" else None,
+    )
+
+
+def make_create(creator: ActivityCreator):
+    """The create node: reached only after an approval. Makes the activity once, from the exact draft."""
+
+    async def create(state: AgentState) -> dict[str, Any]:
+        record = state["creation_record"] or {}
+        outcome = await run_creation(creator, record)
+        return _creation_reply(outcome, record, state.get("draft_claim"))
+
+    return create
+
+
+async def approve_again(
+    graph: CompiledStateGraph, config: Any, creator: ActivityCreator
+) -> dict[str, Any]:
+    """Send the approved draft again with the same reference. The API refuses a second activity.
+
+    This is what a double click or a retry after a timeout does, so it must be harmless. It only
+    repeats a draft that was really approved in this conversation; otherwise it does nothing.
+    """
+    snapshot = await graph.aget_state(config)
+    record = snapshot.values.get("creation_record")
+    if not record:
+        reply = _activity_reply("nothing_to_repeat", NOTHING_TO_REPEAT)
+    else:
+        outcome = await run_creation(creator, record)
+        reply = _creation_reply(outcome, record, snapshot.values.get("draft_claim"))
+    await graph.aupdate_state(config, reply, as_node="create")
+    return reply["result"]
+
+
 def _placeholder(route: str, message: str):
     """A node that only records which route was taken. Later branches replace it."""
 
@@ -508,6 +664,7 @@ def build_graph(
     retriever: Retriever,
     claims: ClaimSource,
     checker: ActivityChecker,
+    creator: ActivityCreator,
     checkpointer: BaseCheckpointSaver | None = None,
     today: Callable[[], date] | None = None,
 ) -> CompiledStateGraph:
@@ -528,6 +685,8 @@ def build_graph(
     )
     graph.add_node("validate", make_validate(checker))
     graph.add_node("explain_failure", explain_failure)
+    graph.add_node("approval", approval)
+    graph.add_node("create", make_create(creator))
     graph.add_node("unsupported", _placeholder("unsupported", UNSUPPORTED_MESSAGE))
     graph.add_edge(START, "classify")
     graph.add_conditional_edges(
@@ -543,8 +702,15 @@ def build_graph(
     )
     graph.add_conditional_edges("draft", route_after_draft, ["validate", END])
     graph.add_conditional_edges(
-        "validate", route_after_validate, ["draft", "explain_failure", END]
+        "validate", route_after_validate, ["draft", "explain_failure", "approval", END]
     )
-    for name in ("doc_question", "claim_summary", "explain_failure", "unsupported"):
+    graph.add_conditional_edges("approval", route_after_approval, ["create", END])
+    for name in (
+        "doc_question",
+        "claim_summary",
+        "explain_failure",
+        "create",
+        "unsupported",
+    ):
         graph.add_edge(name, END)
     return graph.compile(checkpointer=checkpointer or InMemorySaver())

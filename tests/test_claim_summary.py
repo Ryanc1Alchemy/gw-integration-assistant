@@ -29,6 +29,7 @@ from data_pack.loaders import DATA_DIR, load_json
 from tests.test_agent_routing import (
     FakeChatModel,
     FakeChecker,
+    FakeCreator,
     FakeRetriever,
     label,
 )
@@ -117,7 +118,9 @@ async def ask(
 ):
     """One turn through the graph. The first scripted result is the classification."""
     model = model or FakeChatModel(*scripted)
-    graph = graph or build_graph(model, FakeRetriever(), source, FakeChecker())
+    graph = graph or build_graph(
+        model, FakeRetriever(), source, FakeChecker(), FakeCreator()
+    )
     state = await graph.ainvoke(
         {"messages": [HumanMessage(question)], "product": PRODUCT, "release": release},
         {"configurable": {"thread_id": thread}},
@@ -395,7 +398,7 @@ async def test_a_claim_id_from_an_earlier_turn_is_used_on_a_follow_up() -> None:
         label("claim_summary", "CLM-2024-001"),
         narrative(),
     )
-    graph = build_graph(model, FakeRetriever(), source, FakeChecker())
+    graph = build_graph(model, FakeRetriever(), source, FakeChecker(), FakeCreator())
     await ask(source, graph=graph, model=model)
     state, _ = await ask(
         source, question="summarise it again", graph=graph, model=model
@@ -437,7 +440,9 @@ def test_the_doc_route_still_works_with_plain_invoke_because_only_the_claim_node
 ):
     """Existing synchronous callers of the doc route are unaffected by the async claim node."""
     model = FakeChatModel(label("doc_question"))
-    graph = build_graph(model, FakeRetriever(), FakeClaimSource(), FakeChecker())
+    graph = build_graph(
+        model, FakeRetriever(), FakeClaimSource(), FakeChecker(), FakeCreator()
+    )
     state = graph.invoke(
         {"messages": [HumanMessage("q")], "product": PRODUCT, "release": RELEASE},
         {"configurable": {"thread_id": "sync"}},

@@ -17,6 +17,7 @@ from tests.test_agent_routing import (
     FakeChatModel,
     FakeChecker,
     FakeClaims,
+    FakeCreator,
     invoke,
     label,
 )
@@ -84,7 +85,9 @@ def ask(
 ):
     """One turn through the graph. The first scripted result is the classification."""
     model = model or FakeChatModel(*scripted)
-    graph = graph or build_graph(model, retriever, FakeClaims(), FakeChecker())
+    graph = graph or build_graph(
+        model, retriever, FakeClaims(), FakeChecker(), FakeCreator()
+    )
     state = invoke(
         graph,
         {"messages": [HumanMessage(question)], "product": PRODUCT, "release": release},
@@ -194,7 +197,7 @@ def test_the_answer_is_added_to_the_conversation_and_seen_on_the_next_turn(
 ) -> None:
     """The reply is kept in the thread's messages, and the next classification can see it."""
     model = FakeChatModel(label("doc_question"), draft(), label("claim_summary"))
-    graph = build_graph(model, retriever, FakeClaims(), FakeChecker())
+    graph = build_graph(model, retriever, FakeClaims(), FakeChecker(), FakeCreator())
     first, _ = ask(retriever, graph=graph, model=model)
     ask(retriever, question="and CLM-2024-001?", graph=graph, model=model)
     assert isinstance(first["messages"][-1], AIMessage)

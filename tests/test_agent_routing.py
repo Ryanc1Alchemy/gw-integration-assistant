@@ -10,6 +10,7 @@ import pytest
 from langchain_core.messages import HumanMessage
 
 from assistant.activity_checker import ValidationReport
+from assistant.activity_creator import CreationResult
 from assistant.claim_source import ClaimLookup
 from assistant.graph import (
     UNSUPPORTED_MESSAGE,
@@ -87,6 +88,32 @@ class FakeChecker:
         return ValidationReport("unavailable", message="No checker in this test.")
 
 
+class FakeCreator:
+    """An activity creator that records every attempt and returns scripted results in order.
+
+    With none scripted it returns a created activity, so a test notices if anything was created
+    that should not have been: it checks ``calls``.
+    """
+
+    def __init__(self, *results: CreationResult) -> None:
+        self.results = list(results)
+        self.calls: list[tuple[str, str, dict[str, Any], str]] = []
+
+    async def create(
+        self,
+        claim_id: str,
+        release: str,
+        activity: dict[str, Any],
+        idempotency_key: str,
+    ) -> CreationResult:
+        self.calls.append((claim_id, release, activity, idempotency_key))
+        if self.results:
+            return self.results.pop(0)
+        return CreationResult(
+            "created", {"activityId": "ACT-TEST-0001", "status": "Open", **activity}
+        )
+
+
 def invoke(graph: Any, state: dict, config: dict) -> dict:
     """Run the graph. The claim node is async, so every route is run with ainvoke."""
     return asyncio.run(graph.ainvoke(state, config))
@@ -107,7 +134,9 @@ def run(
 ):
     """Send one message through a fresh graph (or the one given) and return the final state."""
     model = model or FakeChatModel(scripted)
-    graph = graph or build_graph(model, FakeRetriever(), FakeClaims(), FakeChecker())
+    graph = graph or build_graph(
+        model, FakeRetriever(), FakeClaims(), FakeChecker(), FakeCreator()
+    )
     state = invoke(
         graph,
         {"messages": [HumanMessage(text)], "product": PRODUCT, "release": release},
@@ -218,7 +247,9 @@ def test_state_is_kept_per_thread_across_two_invocations() -> None:
     model = FakeChatModel(
         label("unsupported"), label("unsupported"), label("unsupported")
     )
-    graph = build_graph(model, FakeRetriever(), FakeClaims(), FakeChecker())
+    graph = build_graph(
+        model, FakeRetriever(), FakeClaims(), FakeChecker(), FakeCreator()
+    )
     first, _ = run("first question", None, graph=graph, model=model)
     second, _ = run("second question", None, graph=graph, model=model)
     other, _ = run("other thread", None, graph=graph, model=model, thread="t2")
@@ -237,7 +268,9 @@ def test_state_is_kept_per_thread_across_two_invocations() -> None:
 def test_a_new_turn_does_not_keep_the_last_turns_claim_id() -> None:
     """A claim ID from one turn is not carried into a turn that has none."""
     model = FakeChatModel(label("claim_summary", "CLM-2024-001"), label("doc_question"))
-    graph = build_graph(model, FakeRetriever(), FakeClaims(), FakeChecker())
+    graph = build_graph(
+        model, FakeRetriever(), FakeClaims(), FakeChecker(), FakeCreator()
+    )
     first, _ = run("Summarise CLM-2024-001", None, graph=graph, model=model)
     second, _ = run("How do tokens work?", None, graph=graph, model=model)
     assert first["claim_id"] == "CLM-2024-001"
@@ -247,7 +280,9 @@ def test_a_new_turn_does_not_keep_the_last_turns_claim_id() -> None:
 def test_a_rejected_turn_is_not_followed_by_a_stale_route() -> None:
     """After a good turn, an unknown release gives a rejection, not the earlier intent's route."""
     model = FakeChatModel(label("doc_question"))
-    graph = build_graph(model, FakeRetriever(), FakeClaims(), FakeChecker())
+    graph = build_graph(
+        model, FakeRetriever(), FakeClaims(), FakeChecker(), FakeCreator()
+    )
     run("first", None, graph=graph, model=model)
     state, _ = run("again", None, graph=graph, model=model, release="Nope 1.0")
     assert state["result"]["route"] == "rejected"
@@ -263,7 +298,7 @@ def test_the_graph_works_with_a_retriever_that_is_not_the_local_store() -> None:
     state, _ = run(
         "q",
         None,
-        graph=build_graph(model, fake, FakeClaims(), FakeChecker()),
+        graph=build_graph(model, fake, FakeClaims(), FakeChecker(), FakeCreator()),
         model=model,
     )
     assert state["result"]["route"] == "doc_question"

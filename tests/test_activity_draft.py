@@ -16,7 +16,13 @@ from assistant.activities import LlmActivityDrafter
 from assistant.activity_checker import Issue, ValidationReport
 from assistant.graph import NEEDS_CLAIM_ID_MESSAGE, build_graph
 from contracts.activity import ActivityDraft
-from tests.test_agent_routing import FakeChatModel, FakeChecker, FakeRetriever, label
+from tests.test_agent_routing import (
+    FakeChatModel,
+    FakeChecker,
+    FakeCreator,
+    FakeRetriever,
+    label,
+)
 from tests.test_claim_summary import CLAIMS, FakeClaimSource
 
 PRODUCT = "Guidewire ClaimCenter"
@@ -62,7 +68,7 @@ async def turn(
     checker = FakeChecker(*reports)
     model = model or FakeChatModel(*scripted)
     graph = graph or build_graph(
-        model, FakeRetriever(), source, checker, today=lambda: TODAY
+        model, FakeRetriever(), source, checker, FakeCreator(), today=lambda: TODAY
     )
     state = await graph.ainvoke(
         {"messages": [HumanMessage(request)], "product": PRODUCT, "release": release},
@@ -315,7 +321,12 @@ async def test_every_turn_starts_fresh_even_after_a_failed_one() -> None:
     model = FakeChatModel(create_label(), bad, bad, create_label(), make_draft())
     checker = FakeChecker(invalid(PAST), invalid(PAST), VALID)
     graph = build_graph(
-        model, FakeRetriever(), FakeClaimSource(), checker, today=lambda: TODAY
+        model,
+        FakeRetriever(),
+        FakeClaimSource(),
+        checker,
+        FakeCreator(),
+        today=lambda: TODAY,
     )
     config = {"configurable": {"thread_id": "same"}}
     first = await graph.ainvoke(
@@ -339,7 +350,12 @@ async def test_a_follow_up_message_is_given_to_the_drafter_with_the_earlier_requ
     )
     checker = FakeChecker(VALID, VALID)
     graph = build_graph(
-        model, FakeRetriever(), FakeClaimSource(), checker, today=lambda: TODAY
+        model,
+        FakeRetriever(),
+        FakeClaimSource(),
+        checker,
+        FakeCreator(),
+        today=lambda: TODAY,
     )
     config = {"configurable": {"thread_id": "refine"}}
     for text in (REQUEST, "Make it high priority"):
@@ -412,7 +428,12 @@ async def test_notes_do_not_leak_into_the_next_turn() -> None:
     )
     checker = FakeChecker(invalid(PAST), VALID, VALID)
     graph = build_graph(
-        model, FakeRetriever(), FakeClaimSource(), checker, today=lambda: TODAY
+        model,
+        FakeRetriever(),
+        FakeClaimSource(),
+        checker,
+        FakeCreator(),
+        today=lambda: TODAY,
     )
     config = {"configurable": {"thread_id": "notes"}}
     for _ in range(2):

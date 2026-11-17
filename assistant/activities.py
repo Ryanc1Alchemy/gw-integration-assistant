@@ -213,7 +213,10 @@ def date_note(payload: dict[str, Any], requests: list[str]) -> str | None:
 
 
 def render_ready(
-    payload: dict[str, Any], warnings: list[Issue], notes: list[str] | None = None
+    payload: dict[str, Any],
+    warnings: list[Issue],
+    notes: list[str] | None = None,
+    key: str | None = None,
 ) -> str:
     """The card for a draft that passed every check, with anything the person should look at twice."""
     lines = ["Draft activity (not created yet):", *draft_lines(payload), ""]
@@ -223,6 +226,8 @@ def render_ready(
         lines.append("Checks passed.")
     if notes:
         lines += ["", "Please check:", *[f"- {note}" for note in notes]]
+    if key:
+        lines += ["", f"Reference (Idempotency-Key): {key}"]
     return "\n".join([*lines, NOT_CREATED])
 
 
@@ -245,3 +250,44 @@ def render_unavailable(message: str, payload: dict[str, Any] | None) -> str:
     if payload:
         lines += ["", "Draft (unchecked):", *draft_lines(payload)]
     return "\n".join([*lines, "", NOT_CREATED])
+
+
+REJECTED_MESSAGE = f"Rejected. {NOT_CREATED}"
+NOTHING_TO_REPEAT = (
+    "There is no approved activity in this conversation to approve again. "
+    + NOT_CREATED
+)
+_CREATED_LABELS = (
+    ("claimId", "Claim"),
+    ("subject", "Subject"),
+    ("activityType", "Type"),
+    ("dueDate", "Due date"),
+    ("status", "Status"),
+    ("assignedUser", "Assigned to"),
+    ("priority", "Priority"),
+    ("notes", "Notes"),
+)
+_PROBLEM_HEADINGS = {
+    "duplicate": "No second activity was made.",
+    "refused": NOT_CREATED,
+    "failed": "The activity was not confirmed.",
+}
+
+
+def render_created(activity: dict[str, Any], warnings: list[Issue]) -> str:
+    """The card for an activity that now exists, with the fields exactly as the API returned them."""
+    lines = [f"Created activity {activity.get('activityId', '(no ID returned)')}:"]
+    for field, label in _CREATED_LABELS:
+        if activity.get(field) is None:
+            continue
+        value = _uk_date(activity[field]) if field == "dueDate" else activity[field]
+        lines.append(f"- {label}: {value}")
+    if warnings:
+        lines += ["", "Warnings:", *_issue_lines(warnings)]
+    return "\n".join(lines)
+
+
+def render_creation_problem(status: str, message: str) -> str:
+    """The card when nothing new was created (a repeat, a refusal) or the result is unknown."""
+    heading = _PROBLEM_HEADINGS.get(status, "The activity was not confirmed.")
+    return f"{heading}\n{message}" if message else heading
