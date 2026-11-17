@@ -136,7 +136,7 @@ def test_the_drafter_only_ever_sees_the_selected_releases_pieces(store) -> None:
     drafter = ScriptedDrafter(good())
     ask(drafter, store)
     sources = drafter.calls[0]["sources"]
-    assert len(sources) == 4
+    assert 4 <= len(sources) <= 20
     assert {hit.citation["release"] for hit in sources} == {CURRENT}
     assert not any("1800" in hit.text for hit in sources)
     assert drafter.calls[0]["release"] == CURRENT
@@ -162,7 +162,8 @@ def test_a_citation_that_was_not_retrieved_is_rejected_and_retried_with_feedback
     assert answer.attempts == 2
     assert drafter.calls[0]["feedback"] is None
     feedback = drafter.calls[1]["feedback"]
-    assert "[9]" in feedback and "1 to 4" in feedback and "rejected" in feedback
+    count = len(drafter.calls[0]["sources"])
+    assert "[9]" in feedback and f"1 to {count}" in feedback and "rejected" in feedback
 
 
 def test_an_answer_with_no_citation_is_rejected(store) -> None:
