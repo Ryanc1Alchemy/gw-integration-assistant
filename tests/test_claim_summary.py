@@ -26,7 +26,12 @@ from assistant.claims import (
 )
 from assistant.graph import NEEDS_CLAIM_ID_MESSAGE, build_graph
 from data_pack.loaders import DATA_DIR, load_json
-from tests.test_agent_routing import FakeChatModel, FakeRetriever, label
+from tests.test_agent_routing import (
+    FakeChatModel,
+    FakeChecker,
+    FakeRetriever,
+    label,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 CLAIMS: list[dict[str, Any]] = load_json(DATA_DIR / "claims.json")
@@ -112,7 +117,7 @@ async def ask(
 ):
     """One turn through the graph. The first scripted result is the classification."""
     model = model or FakeChatModel(*scripted)
-    graph = graph or build_graph(model, FakeRetriever(), source)
+    graph = graph or build_graph(model, FakeRetriever(), source, FakeChecker())
     state = await graph.ainvoke(
         {"messages": [HumanMessage(question)], "product": PRODUCT, "release": release},
         {"configurable": {"thread_id": thread}},
@@ -390,7 +395,7 @@ async def test_a_claim_id_from_an_earlier_turn_is_used_on_a_follow_up() -> None:
         label("claim_summary", "CLM-2024-001"),
         narrative(),
     )
-    graph = build_graph(model, FakeRetriever(), source)
+    graph = build_graph(model, FakeRetriever(), source, FakeChecker())
     await ask(source, graph=graph, model=model)
     state, _ = await ask(
         source, question="summarise it again", graph=graph, model=model
@@ -432,7 +437,7 @@ def test_the_doc_route_still_works_with_plain_invoke_because_only_the_claim_node
 ):
     """Existing synchronous callers of the doc route are unaffected by the async claim node."""
     model = FakeChatModel(label("doc_question"))
-    graph = build_graph(model, FakeRetriever(), FakeClaimSource())
+    graph = build_graph(model, FakeRetriever(), FakeClaimSource(), FakeChecker())
     state = graph.invoke(
         {"messages": [HumanMessage("q")], "product": PRODUCT, "release": RELEASE},
         {"configurable": {"thread_id": "sync"}},
@@ -444,7 +449,7 @@ def test_the_graph_imports_no_mcp_or_mock_api_code() -> None:
     """The graph depends on the ClaimSource interface only, never on FastMCP or the mock API."""
     code = (
         "import sys, assistant.graph;"
-        "bad = [m for m in ('fastmcp', 'mcp_server', 'mock_api', 'assistant.mcp_claims',"
+        "bad = [m for m in ('fastmcp', 'mcp_server', 'mock_api', 'assistant.mcp_claims', 'assistant.mcp_activities',"
         " 'assistant.retrieval', 'openai') if m in sys.modules];"
         "print(bad)"
     )
