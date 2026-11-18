@@ -17,6 +17,7 @@ dependencies = [
     "pydantic>=2,<3",
     "python-dotenv>=1,<2",
     "sentence-transformers>=5,<6",
+    "streamlit>=1.40,<2",
     "uvicorn>=0.30,<1",
 ]
 

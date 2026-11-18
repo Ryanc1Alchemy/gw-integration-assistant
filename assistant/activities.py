@@ -186,16 +186,21 @@ def _uk_date(value: Any) -> str:
     return f"{parsed.day:02d}/{parsed.month:02d}/{parsed.year}"
 
 
-def draft_lines(payload: dict[str, Any]) -> list[str]:
-    """The draft's fields under fixed labels, built by code. Fields the draft did not set are left out."""
-    lines = []
+def draft_rows(payload: dict[str, Any]) -> list[tuple[str, str]]:
+    """The draft's fields as (label, value) pairs, built by code. Unset fields are left out."""
+    rows = []
     for field, label in _LABELS:
         if payload.get(field) is None:
             continue
         value = _uk_date(payload[field]) if field == "dueDate" else payload[field]
-        lines.append(f"- {label}: {value}")
+        rows.append((label, str(value)))
     extra = [name for name in payload if name not in dict(_LABELS)]
-    return lines + [f"- {name}: {payload[name]}" for name in extra]
+    return rows + [(name, str(payload[name])) for name in extra]
+
+
+def draft_lines(payload: dict[str, Any]) -> list[str]:
+    """The draft's fields as "- Label: value" lines, for the text card."""
+    return [f"- {label}: {value}" for label, value in draft_rows(payload)]
 
 
 def _issue_lines(issues: list[Issue]) -> list[str]:
@@ -274,14 +279,21 @@ _PROBLEM_HEADINGS = {
 }
 
 
-def render_created(activity: dict[str, Any], warnings: list[Issue]) -> str:
-    """The card for an activity that now exists, with the fields exactly as the API returned them."""
-    lines = [f"Created activity {activity.get('activityId', '(no ID returned)')}:"]
+def created_rows(activity: dict[str, Any]) -> list[tuple[str, str]]:
+    """A created activity's fields as (label, value) pairs, exactly as the API returned them."""
+    rows = []
     for field, label in _CREATED_LABELS:
         if activity.get(field) is None:
             continue
         value = _uk_date(activity[field]) if field == "dueDate" else activity[field]
-        lines.append(f"- {label}: {value}")
+        rows.append((label, str(value)))
+    return rows
+
+
+def render_created(activity: dict[str, Any], warnings: list[Issue]) -> str:
+    """The card for an activity that now exists, with the fields exactly as the API returned them."""
+    lines = [f"Created activity {activity.get('activityId', '(no ID returned)')}:"]
+    lines += [f"- {label}: {value}" for label, value in created_rows(activity)]
     if warnings:
         lines += ["", "Warnings:", *_issue_lines(warnings)]
     return "\n".join(lines)
