@@ -18,4 +18,10 @@ def get_embeddings() -> Embeddings:
     # Imported here, not at the top, so that importing this module does not load PyTorch.
     from langchain_huggingface import HuggingFaceEmbeddings
 
-    return HuggingFaceEmbeddings(model_name=MODEL_NAME)
+    try:
+        # Use the copy already on this computer: no network check, so it starts sooner and cannot stall.
+        return HuggingFaceEmbeddings(
+            model_name=MODEL_NAME, model_kwargs={"local_files_only": True}
+        )
+    except Exception:  # noqa: BLE001 - only the very first run: the model is not downloaded yet
+        return HuggingFaceEmbeddings(model_name=MODEL_NAME)

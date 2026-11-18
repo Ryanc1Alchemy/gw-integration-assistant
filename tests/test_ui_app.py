@@ -1,0 +1,579 @@
+"""Smoke tests for the Streamlit page, using Streamlit's own AppTest.
+
+The page runs for real, but the agent behind it is the real graph with a scripted model, a fake checker
+and a fake creator, so nothing touches OpenAI, the MCP server or the mock API. A separate test in
+test_mcp_creator.py covers the real tools end to end.
+"""
+
+import re
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import pytest
+import streamlit as st
+from streamlit.testing.v1 import AppTest
+
+from assistant.activity_checker import Issue, ValidationReport
+from assistant.activity_creator import CreationResult
+from assistant.graph import build_graph
+from assistant.rag import build_index
+from assistant.retrieval import LocalRetriever
+from tests.fake_embeddings import FakeEmbeddings
+from tests.test_activity_draft import REQUEST, VALID, create_label, make_draft
+from tests.test_agent_doc_qa import QUESTION, draft
+from tests.test_agent_routing import FakeChatModel, FakeChecker, FakeCreator, label
+from tests.test_claim_summary import GOOD, FakeClaimSource, narrative
+from ui import runtime
+from ui.presenter import GENERIC_ERROR
+
+APP = str(Path(__file__).resolve().parents[1] / "ui" / "app.py")
+PRODUCT = "Guidewire ClaimCenter"
+RELEASE = "Kufri 2024.1"
+TODAY = date(2026, 11, 16)
+SECRET = "page-test-secret-123456"
+
+
+@pytest.fixture(scope="module")
+def runner() -> runtime.LoopRunner:
+    return runtime.LoopRunner()
+
+
+@pytest.fixture(scope="module")
+def retriever() -> LocalRetriever:
+    return LocalRetriever(build_index(FakeEmbeddings()))
+
+
+@pytest.fixture
+def launch(monkeypatch, runner, retriever):
+    """Start the page with a scripted agent. Returns (app, services, model, creator)."""
+
+    def start(
+        *scripted: Any,
+        reports: tuple[ValidationReport, ...] = (VALID,),
+        creator: FakeCreator | None = None,
+        indexed: dict[str, list[str]] | None = None,
+    ):
+        model = FakeChatModel(*scripted)
+        creator = creator or FakeCreator()
+        graph = build_graph(
+            model,
+            retriever,
+            FakeClaimSource(),
+            FakeChecker(*reports),
+            creator,
+            today=lambda: TODAY,
+        )
+        services = runtime.Services(
+            graph, creator, runner, indexed or {PRODUCT: [RELEASE]}
+        )
+        st.cache_resource.clear()
+        monkeypatch.setattr(runtime, "build_services", lambda: services)
+        app = AppTest.from_file(APP, default_timeout=30).run()
+        assert not app.exception
+        return app, services, model, creator
+
+    return start
+
+
+# ---- reading the page -------------------------------------------------------------------------
+
+
+def page_text(app: AppTest) -> str:
+    """Every piece of text the page shows, as one string."""
+    parts: list[str] = []
+    for group in (
+        app.markdown,
+        app.caption,
+        app.text,
+        app.error,
+        app.warning,
+        app.info,
+        app.success,
+    ):
+        parts += [str(element.value) for element in group]
+    return "\n".join(parts)
+
+
+def tables(app: AppTest) -> list[dict[str, str]]:
+    """Every Field | Value table on the page, as a dictionary of label to value."""
+    found = []
+    for element in app.markdown:
+        text = str(element.value)
+        if not text.startswith("| Field | Value |"):
+            continue
+        rows: dict[str, str] = {}
+        for row in text.split("\n")[2:]:
+            cells = re.split(r"(?<!\\)\|", row.strip()[1:-1])
+            label, value = (re.sub(r"\\(.)", r"\1", c.strip()) for c in cells)
+            rows[label] = value
+        found.append(rows)
+    return found
+
+
+def buttons(app: AppTest, text: str) -> list[Any]:
+    return [b for b in app.button if b.label == text]
+
+
+def say(app: AppTest, text: str) -> AppTest:
+    return app.chat_input[0].set_value(text).run()
+
+
+# ---- the page loads ---------------------------------------------------------------------------
+
+
+def test_the_page_loads_with_a_release_badge_and_an_intro(launch) -> None:
+    app, *_ = launch()
+    assert [s.value for s in app.sidebar.selectbox] == [PRODUCT, RELEASE]
+    assert any("current" in s.value for s in app.sidebar.success)
+    assert any("indexed" in c.value for c in app.sidebar.caption)
+    assert any("Nothing is created until you click" in i.value for i in app.info)
+    assert len(app.chat_message) == 0
+
+
+def test_the_sidebar_offers_the_demo_examples_and_a_reset(launch) -> None:
+    app, *_ = launch()
+    labels = [b.label for b in app.sidebar.button]
+    assert labels == [
+        "Reset conversation",
+        "Required fields",
+        "Summarise a claim",
+        "Draft a follow-up",
+        "Try a closed claim",
+    ]
+
+
+def test_the_page_says_what_is_missing_when_it_cannot_start(monkeypatch) -> None:
+    def fail() -> runtime.Services:
+        raise runtime.SetupError("Fill in APPROVAL_SECRET in the .env file.")
+
+    st.cache_resource.clear()
+    monkeypatch.setattr(runtime, "build_services", fail)
+    app = AppTest.from_file(APP, default_timeout=30).run()
+    assert not app.exception
+    assert any("can't start yet" in e.value for e in app.error)
+    assert "Fill in APPROVAL_SECRET" in page_text(app)
+    assert len(app.chat_input) == 0
+    assert buttons(app, "Check again")
+
+
+def test_an_unexpected_start_up_failure_is_a_plain_message(monkeypatch) -> None:
+    def fail() -> runtime.Services:
+        raise RuntimeError("secret-looking detail sk-abc123")
+
+    st.cache_resource.clear()
+    monkeypatch.setattr(runtime, "build_services", fail)
+    app = AppTest.from_file(APP, default_timeout=30).run()
+    assert not app.exception
+    assert GENERIC_ERROR in page_text(app) and "sk-abc123" not in page_text(app)
+
+
+# ---- documentation answers --------------------------------------------------------------------
+
+
+def test_a_cited_answer_shows_its_text_and_merged_sources(launch) -> None:
+    app, *_ = launch(label("doc_question"), draft())
+    say(app, QUESTION)
+    assert not app.exception
+    assert [m.name for m in app.chat_message] == ["user", "assistant"]
+    text = page_text(app)
+    assert QUESTION in text and "A token lasts 3600 seconds" in text
+    assert "Sources" in text and "\u00b9" in text and "[1]" not in text
+    assert len(app.expander) == 1  # the quoted text is one click away
+
+
+def test_quoted_documentation_tables_are_drawn_as_real_tables(launch) -> None:
+    app, *_ = launch(
+        label("doc_question"),
+        draft("Fields are listed [1][2][3][4][5].", cited=[1, 2, 3, 4, 5]),
+    )
+    say(app, "which fields are required to create an activity")
+    quoted = [str(m.value) for m in app.markdown if "| --- |" in str(m.value)]
+    pipes_as_text = [str(t.value) for t in app.text if "|---" in str(t.value)]
+    assert quoted, "no quoted table was drawn as a table"
+    assert all(q.startswith("| ") for q in quoted)
+    assert pipes_as_text == [] and not app.code
+
+
+def test_an_answer_that_is_not_covered_shows_no_sources(launch) -> None:
+    app, *_ = launch(
+        label("doc_question"),
+        draft("unused", cited=[]).model_copy(update={"answerable": False}),
+    )
+    say(app, "How do I delete a claim?")
+    assert "isn't covered" in page_text(app) and "Sources" not in page_text(app)
+
+
+# ---- claims -----------------------------------------------------------------------------------
+
+
+def test_a_claim_shows_facts_in_a_table_then_the_checked_wording(launch) -> None:
+    app, *_ = launch(label("claim_summary", "CLM-2024-001"), narrative())
+    say(app, "Summarise claim CLM-2024-001")
+    assert not app.exception
+    facts = tables(app)[0]
+    assert facts["Assigned to"] == "adj_jones" and facts["Insured"] == "Maria Ionescu"
+    assert facts["Total incurred loss"] == "4,200.00 EUR"
+    text = page_text(app)
+    assert (
+        "In short" in text
+        and "Written by the AI" in text
+        and GOOD.split(";")[0] in text
+    )
+
+
+def test_a_claim_without_wording_says_so_and_still_shows_the_facts(launch) -> None:
+    app, *_ = launch(label("claim_summary", "CLM-2024-001"))  # the model has no answer
+    say(app, "Summarise claim CLM-2024-001")
+    assert any("No AI wording was added" in i.value for i in app.info)
+    assert len(tables(app)) == 1
+
+
+def test_an_unknown_claim_is_a_plain_warning_with_no_table(launch) -> None:
+    app, *_ = launch(label("claim_summary", "CLM-2024-999"))
+    say(app, "Summarise claim CLM-2024-999")
+    assert len(tables(app)) == 0
+    assert any("No claim with ID" in w.value for w in app.warning)
+
+
+# ---- drafting and approving -------------------------------------------------------------------
+
+
+def test_a_draft_shows_the_card_the_checks_the_reference_and_two_buttons(
+    launch,
+) -> None:
+    app, _, _, creator = launch(create_label(), make_draft())
+    say(app, REQUEST)
+    assert not app.exception
+    rows = tables(app)[0]
+    assert rows["Claim"] == "CLM-2024-001" and rows["Due date"] == "20/11/2026"
+    assert any("All checks passed" in s.value for s in app.success)
+    assert "Reference (Idempotency-Key):" in page_text(app)
+    assert len(buttons(app, "Approve")) == 1 and len(buttons(app, "Reject")) == 1
+    assert creator.calls == []
+
+
+def test_approving_creates_once_and_shows_the_created_activity(launch) -> None:
+    app, _, _, creator = launch(create_label(), make_draft())
+    say(app, REQUEST)
+    buttons(app, "Approve")[0].click().run()
+    assert not app.exception
+    assert len(creator.calls) == 1
+    assert any("Created activity ACT-TEST-0001" in s.value for s in app.success)
+    assert len(buttons(app, "Approve")) == 0 and len(buttons(app, "Reject")) == 0
+    assert "This draft has been answered" in page_text(app)
+    assert len(buttons(app, "Approve again")) == 1
+
+
+def test_approve_again_shows_the_plain_duplicate_message_and_stays_available(
+    launch,
+) -> None:
+    duplicate = CreationResult(
+        "duplicate", message="This activity has already been created."
+    )
+    creator = FakeCreator(
+        CreationResult("created", {"activityId": "ACT-1", "claimId": "CLM-2024-001"}),
+        duplicate,
+        duplicate,
+    )
+    app, *_ = launch(create_label(), make_draft(), creator=creator)
+    say(app, REQUEST)
+    buttons(app, "Approve")[0].click().run()
+    buttons(app, "Approve again")[0].click().run()
+    assert any("No second activity was made" in i.value for i in app.info)
+    assert "This activity has already been created." in page_text(app)
+    assert len(buttons(app, "Approve again")) == 1  # still there for another try
+    buttons(app, "Approve again")[0].click().run()
+    assert len(creator.calls) == 3
+    assert creator.calls[0] == creator.calls[1] == creator.calls[2]  # one reference
+
+
+def test_rejecting_writes_nothing_and_says_so(launch) -> None:
+    app, _, _, creator = launch(create_label(), make_draft())
+    say(app, REQUEST)
+    buttons(app, "Reject")[0].click().run()
+    assert creator.calls == []
+    assert any("Rejected. Nothing has been created." in i.value for i in app.info)
+    assert len(buttons(app, "Approve")) == 0 and len(buttons(app, "Approve again")) == 0
+
+
+def test_a_new_message_replaces_a_waiting_draft_so_it_cannot_be_approved(
+    launch,
+) -> None:
+    app, _, _, creator = launch(
+        create_label(),
+        make_draft(),
+        create_label(),
+        make_draft(subject="A different subject"),
+        reports=(VALID, VALID),
+    )
+    say(app, REQUEST)
+    say(app, "Actually, a different subject please")
+    assert len(buttons(app, "Approve")) == 1  # only the new card
+    assert "replaced by your newer message" in page_text(app)
+    buttons(app, "Approve")[0].click().run()
+    assert [call[2]["subject"] for call in creator.calls] == ["A different subject"]
+
+
+def test_a_closed_claim_shows_the_reason_and_no_buttons(launch) -> None:
+    closed = Issue("claimId", "CLAIM_CLOSED", "Claim CLM-2024-002 is Closed.")
+    app, _, _, creator = launch(
+        create_label("CLM-2024-002"),
+        make_draft(claimId="CLM-2024-002", subject="Request the settlement letter"),
+        reports=(ValidationReport("checked", False, (closed,)),),
+    )
+    say(app, "Create a follow-up on CLM-2024-002 to request the settlement letter")
+    assert any("CLM-2024-002 is Closed" in e.value for e in app.error)
+    assert len(buttons(app, "Approve")) == 0 and creator.calls == []
+
+
+def test_a_check_that_cannot_run_is_a_warning_with_no_approve_button(launch) -> None:
+    down = ValidationReport("unavailable", message="The service is busy.")
+    app, *_ = launch(create_label(), make_draft(), reports=(down,))
+    say(app, REQUEST)
+    assert any("not treating it as valid" in w.value for w in app.warning)
+    assert len(buttons(app, "Approve")) == 0
+
+
+def test_corrections_and_a_missing_date_appear_under_please_check(launch) -> None:
+    app, *_ = launch(create_label(), make_draft())
+    say(app, "Add a follow-up to CLM-2024-001 to chase the police report")
+    assert any(
+        "Please check" in i.value and "didn't give a due date" in i.value
+        for i in app.info
+    )
+
+
+def test_a_refused_creation_is_an_error_and_the_card_is_finished(launch) -> None:
+    creator = FakeCreator(CreationResult("refused", message="The claim is Closed."))
+    app, *_ = launch(create_label(), make_draft(), creator=creator)
+    say(app, REQUEST)
+    buttons(app, "Approve")[0].click().run()
+    assert any("Nothing has been created." in e.value for e in app.error)
+    assert len(buttons(app, "Approve again")) == 0
+
+
+# ---- the release and the conversation ---------------------------------------------------------
+
+
+def test_changing_the_release_starts_a_new_conversation_and_updates_the_badge(
+    launch,
+) -> None:
+    app, *_ = launch(label("doc_question"), draft())
+    say(app, QUESTION)
+    assert len(app.chat_message) == 2
+    app.sidebar.selectbox(key="release").select("Kufri 2023.1").run()
+    assert not app.exception
+    assert len(app.chat_message) == 0
+    assert any("deprecated" in w.value for w in app.sidebar.warning)
+    assert any("No documentation is indexed" in c.value for c in app.sidebar.caption)
+
+
+def test_reset_clears_the_conversation_and_any_waiting_draft(launch) -> None:
+    app, _, _, creator = launch(create_label(), make_draft())
+    say(app, REQUEST)
+    assert len(buttons(app, "Approve")) == 1
+    buttons(app, "Reset conversation")[0].click().run()
+    assert len(app.chat_message) == 0 and len(buttons(app, "Approve")) == 0
+    assert creator.calls == []
+
+
+def test_a_quick_start_example_sends_its_text(launch) -> None:
+    app, *_ = launch(label("claim_summary", "CLM-2024-001"), narrative())
+    buttons(app, "Summarise a claim")[0].click().run()
+    assert not app.exception
+    assert app.chat_message[0].markdown[0].value == "Summarise claim CLM-2024-001"
+    assert len(tables(app)) == 1
+
+
+def test_the_draft_quick_start_names_a_real_date(launch) -> None:
+    app, *_ = launch(create_label(), make_draft())
+    buttons(app, "Draft a follow-up")[0].click().run()
+    sent = app.chat_message[0].markdown[0].value
+    assert "CLM-2024-001" in sent and " by " in sent
+
+
+# ---- when something goes wrong ----------------------------------------------------------------
+
+
+def test_a_model_failure_is_a_plain_error_and_the_page_keeps_working(launch) -> None:
+    app, *_ = launch()  # the model has nothing to say: the first call fails
+    say(app, "hello")
+    assert not app.exception
+    assert any(GENERIC_ERROR in e.value for e in app.error)
+    assert len(app.chat_input) == 1  # still usable
+
+
+def test_a_failure_while_a_draft_waits_leaves_nothing_approvable_from_the_old_card(
+    launch,
+) -> None:
+    app, _, _, creator = launch(
+        create_label(), make_draft()
+    )  # no answer for the next message
+    say(app, REQUEST)
+    say(app, "and another thing")
+    assert any(GENERIC_ERROR in e.value for e in app.error)
+    assert len(buttons(app, "Approve")) == 0 and creator.calls == []
+
+
+def test_an_unsupported_message_is_a_plain_note(launch) -> None:
+    app, *_ = launch(label("unsupported"))
+    say(app, "hello there")
+    assert any("documentation questions" in i.value for i in app.info)
+
+
+# ---- what must never be on the page -----------------------------------------------------------
+
+
+def test_no_secret_or_signature_ever_appears_on_the_page(launch) -> None:
+    creator = FakeCreator()
+    app, *_ = launch(create_label(), make_draft(), creator=creator)
+    say(app, REQUEST)
+    buttons(app, "Approve")[0].click().run()
+    text = page_text(app).lower()
+    for forbidden in ("signature", "approval_secret", "openai_api_key", SECRET, "sk-"):
+        assert forbidden.lower() not in text
+
+
+def test_text_from_a_claim_or_model_cannot_change_how_the_page_renders(launch) -> None:
+    app, *_ = launch(
+        label("doc_question"),
+        draft("A token costs $5 and **lasts** [1].", cited=[1]),
+    )
+    say(app, QUESTION)
+    shown = [m.value for m in app.markdown]
+    assert any("\\$5" in value and "**lasts**" in value for value in shown)
+
+
+# ---- the formatted answer and the loading line ------------------------------------------------
+
+
+def test_a_list_answer_is_shown_as_a_sentence_then_bullets_with_raised_numbers(
+    launch,
+) -> None:
+    answer = (
+        "These fields are required.\n"
+        "- **claimId**: the claim, Open or Reopened [1]\n"
+        "- **subject**: 1-120 characters [2]"
+    )
+    app, *_ = launch(label("doc_question"), draft(answer, cited=[1, 2]))
+    say(app, QUESTION)
+    shown = [
+        str(m.value)
+        for m in app.markdown
+        if "These fields are required." in str(m.value)
+    ]
+    assert shown, "the answer was not drawn"
+    lines = shown[0].split("\n")
+    assert lines[0] == "These fields are required." and lines[1] == ""
+    assert lines[2].startswith("- **claimId**: the claim") and lines[3].startswith(
+        "- **subject**"
+    )
+    assert "[1]" not in shown[0] and "\u00b9" in lines[2] and "\u00b2" in lines[3]
+
+
+def test_the_sources_are_one_box_with_the_title_the_section_and_the_file_name(
+    launch,
+) -> None:
+    app, *_ = launch(label("doc_question"), draft())
+    say(app, QUESTION)
+    boxes = [
+        str(m.value)
+        for m in app.markdown
+        if "`doc" in str(m.value) and "**" in str(m.value)
+    ]
+    assert boxes and "\u00b9" in boxes[0]
+    assert "Sources" in page_text(app)
+
+
+def test_the_page_says_it_is_getting_ready_while_the_search_model_loads(
+    monkeypatch, runner, retriever
+) -> None:
+    from concurrent.futures import Future
+
+    loading: Future = Future()
+    creator = FakeCreator()
+    graph = build_graph(
+        FakeChatModel(),
+        runtime.LazyRetriever(loading),
+        FakeClaimSource(),
+        FakeChecker(),
+        creator,
+    )
+    services = runtime.Services(
+        graph, creator, runner, {PRODUCT: [RELEASE]}, runtime.LazyRetriever(loading)
+    )
+    st.cache_resource.clear()
+    monkeypatch.setattr(runtime, "build_services", lambda: services)
+    app = AppTest.from_file(APP, default_timeout=30).run()
+    assert not app.exception
+    assert any("Getting ready" in c.value for c in app.caption)
+    assert len(app.chat_input) == 1  # the page is usable straight away
+    loading.set_result(retriever)
+    app.run()
+    assert not any("Getting ready" in c.value for c in app.caption)
+
+
+def test_a_search_model_that_failed_to_load_is_a_warning_and_claims_still_work(
+    monkeypatch, runner
+) -> None:
+    from concurrent.futures import Future
+
+    broken: Future = Future()
+    broken.set_exception(OSError("no model"))
+    creator = FakeCreator()
+    graph = build_graph(
+        FakeChatModel(label("claim_summary", "CLM-2024-001"), narrative()),
+        runtime.LazyRetriever(broken),
+        FakeClaimSource(),
+        FakeChecker(),
+        creator,
+    )
+    services = runtime.Services(
+        graph, creator, runner, {PRODUCT: [RELEASE]}, runtime.LazyRetriever(broken)
+    )
+    st.cache_resource.clear()
+    monkeypatch.setattr(runtime, "build_services", lambda: services)
+    app = AppTest.from_file(APP, default_timeout=30).run()
+    assert any("documentation search isn't available" in w.value for w in app.warning)
+    say(app, "Summarise claim CLM-2024-001")
+    assert len(tables(app)) == 1 and not app.exception
+
+
+def test_the_page_uses_the_centered_layout_so_lines_stay_readable() -> None:
+    source = Path(APP).read_text(encoding="utf-8")
+    assert 'layout="centered"' in source and 'layout="wide"' not in source
+
+
+def test_the_loading_line_checks_again_every_two_seconds_only_while_loading(
+    monkeypatch, runner, retriever
+) -> None:
+    from concurrent.futures import Future
+
+    loading: Future = Future()
+    creator = FakeCreator()
+    graph = build_graph(
+        FakeChatModel(),
+        runtime.LazyRetriever(loading),
+        FakeClaimSource(),
+        FakeChecker(),
+        creator,
+    )
+    services = runtime.Services(
+        graph, creator, runner, {PRODUCT: [RELEASE]}, runtime.LazyRetriever(loading)
+    )
+    seen: list[Any] = []
+    real = st.fragment
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("run_every"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(st, "fragment", spy)
+    st.cache_resource.clear()
+    monkeypatch.setattr(runtime, "build_services", lambda: services)
+    app = AppTest.from_file(APP, default_timeout=30).run()
+    assert seen == [2]  # still loading: it asks again every two seconds
+    loading.set_result(retriever)
+    app.run()
+    assert seen == [2, None]  # loaded: it stops asking

@@ -209,6 +209,56 @@ def test_two_rejected_retellings_give_no_text() -> None:
     )
 
 
+SEEN_LIVE = (
+    "On 2024-09-18, a rear-end collision occurred on the A1 motorway near Pitesti, and the "
+    "vehicle was towed to AutoFix Bucharest."
+)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        SEEN_LIVE,  # a real date of this claim, given to the wrong event
+        "The collision was on 15/09/2024 on the A1 motorway.",
+        "The appointment was booked for 18 September 2024.",
+        "The appointment was booked for September 18, 2024.",
+        "The appointment was booked for the 18th.",
+        "The vehicle was towed in September.",
+        "The appointment is booked for May 18.",
+    ],
+)
+def test_a_retelling_that_mentions_any_date_day_or_month_is_rejected(
+    text: str,
+) -> None:
+    narrator = ScriptedNarrator(text, text)
+    outcome = narrate_claim(narrator, CLAIM, RELEASE)
+    assert (outcome.status, outcome.text) == ("narrative_unavailable", None)
+    assert "Do not write any date" in (narrator.feedback[1] or "")
+
+
+def test_a_date_free_retelling_is_accepted_and_the_word_may_is_not_a_date() -> None:
+    text = "A rear-end collision happened. You may see airbags deployed and no injury reported."
+    outcome = narrate_claim(ScriptedNarrator(text), CLAIM, RELEASE)
+    assert (outcome.status, outcome.text) == ("ok", text)
+
+
+def test_a_dated_retelling_is_retried_once_then_the_facts_still_carry_the_dates() -> (
+    None
+):
+    narrator = ScriptedNarrator(SEEN_LIVE, GOOD)
+    outcome = narrate_claim(narrator, CLAIM, RELEASE)
+    assert (outcome.status, outcome.attempts) == ("ok", 2)
+    shown = {fact.label: fact.value for fact in claim_facts(CLAIM)}
+    assert shown["Loss date"] == "15/09/2024"
+
+
+def test_the_model_is_told_never_to_write_dates() -> None:
+    from assistant.claims import SYSTEM_PROMPT
+
+    assert "Never write a date" in SYSTEM_PROMPT
+    assert "DD/MM/YYYY" not in SYSTEM_PROMPT
+
+
 def test_a_model_that_cannot_answer_gives_no_text_instead_of_an_error() -> None:
     outcome = narrate_claim(FailingNarrator(), CLAIM, RELEASE)
     assert (outcome.status, outcome.text) == ("narrative_unavailable", None)

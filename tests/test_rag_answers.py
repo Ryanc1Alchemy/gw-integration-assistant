@@ -319,3 +319,22 @@ def test_check_draft_reports_each_problem_in_plain_english(
     problems = " ".join(check_draft(draft, count))
     assert bool(problems) == bool(expected)
     assert all(fragment in problems for fragment in expected)
+
+
+def test_the_prompt_asks_for_a_sentence_then_bold_bullets_with_markers_at_the_end_of_each_line() -> (
+    None
+):
+    """The page shows the answer as a list, so the model is asked to write one (known issue: a dense paragraph)."""
+    from assistant.answers import SYSTEM_PROMPT
+
+    for needle in (
+        "one direct sentence",
+        "one bullet per item on its own line starting with '- '",
+        "key term in **bold**",
+        "whenever the answer names two or more items",
+        "never run a list together in one sentence",
+        "at the end of the bullet or sentence it supports",
+        "never grouped together at the end",
+        "Never cite a number that is not listed",
+    ):
+        assert needle in SYSTEM_PROMPT, needle

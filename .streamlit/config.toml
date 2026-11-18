@@ -1,0 +1,9 @@
+# Streamlit settings for this project. Streamlit reads this file when it is started from the project folder.
+
+[server]
+# Do not stop the first start to ask for an email address.
+showEmailPrompt = false
+
+[browser]
+# Do not send usage statistics.
+gatherUsageStats = false
