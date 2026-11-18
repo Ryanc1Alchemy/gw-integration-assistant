@@ -36,6 +36,7 @@ from ui.presenter import (  # noqa: E402
     repeatable_entry_id,
     source_markdown,
     superscript,
+    unavailable_caption,
 )
 
 INTRO = (
@@ -182,6 +183,13 @@ def draw_answer(result: dict[str, Any]) -> None:
                     st.markdown(quote_markdown(quote))
 
 
+def draw_unavailable(record_type: str) -> None:
+    """A caption naming the fields the selected release does not have. Nothing on the latest release."""
+    caption = unavailable_caption(record_type, st.session_state.release)
+    if caption:
+        st.caption(caption)
+
+
 def draw_claim(result: dict[str, Any]) -> None:
     if "facts" not in result:
         st.warning(md_lines(result["message"]))
@@ -193,6 +201,7 @@ def draw_claim(result: dict[str, Any]) -> None:
         )
         st.caption("Facts written by code, straight from the claim record.")
         table([(f["label"], f["value"]) for f in result["facts"]])
+        draw_unavailable("Claim")
     if result.get("narrative"):
         st.markdown("**In short**")
         st.markdown(format_answer(result["narrative"]))
@@ -272,6 +281,7 @@ def draw_created(entry: dict[str, Any], repeatable: bool) -> None:
     with st.container(border=True):
         st.success(f"Created activity {activity.get('activityId', '')}")
         table(created_rows(activity))
+        draw_unavailable("Activity")
         for warning in result.get("validation", {}).get("warnings", []):
             st.warning(md_escape(f"{warning['field']}: {warning['message']}"))
         if repeatable:

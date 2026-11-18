@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, Literal
 
+from contracts.releases import unavailable_fields
+
 Level = Literal["success", "info", "warning"]
 
 DEFAULT_PRODUCT = "Guidewire ClaimCenter"
@@ -231,6 +233,18 @@ def format_answer(text: str) -> str:
             out.append(_inline(line))
             in_list = False
     return "\n".join(out).strip()
+
+
+def unavailable_caption(record_type: str, release: str) -> str | None:
+    """One line naming the fields this release does not have, or None when it has them all.
+
+    It is built from the same classification the API uses, so the page and the API cannot disagree.
+    """
+    names = [
+        re.sub(r"(?<!^)(?=[A-Z])", " ", field).capitalize()
+        for field in unavailable_fields(record_type, release)
+    ]
+    return f"Not available in {release}: {', '.join(names)}" if names else None
 
 
 def md_table(

@@ -369,6 +369,50 @@ def test_changing_the_release_starts_a_new_conversation_and_updates_the_badge(
     assert any("No documentation is indexed" in c.value for c in app.sidebar.caption)
 
 
+def captions(app: AppTest) -> list[str]:
+    return [c.value for c in app.caption if str(c.value).startswith("Not available")]
+
+
+@pytest.mark.parametrize(
+    ("release", "expected"),
+    [
+        ("Kufri 2024.1", []),
+        ("Kufri 2023.2", ["Not available in Kufri 2023.2: Reopen reason"]),
+        (
+            "Kufri 2023.1",
+            ["Not available in Kufri 2023.1: Total incurred loss, Reopen reason"],
+        ),
+    ],
+)
+def test_the_claim_card_names_the_fields_its_release_does_not_have(
+    launch, release: str, expected: list[str]
+) -> None:
+    app, *_ = launch(label("claim_summary", "CLM-2024-001"), narrative())
+    app.sidebar.selectbox(key="release").select(release).run()
+    say(app, "Summarise claim CLM-2024-001")
+    assert not app.exception
+    assert captions(app) == expected
+
+
+@pytest.mark.parametrize(
+    ("release", "expected"),
+    [
+        ("Kufri 2024.1", []),
+        ("Kufri 2023.2", []),
+        ("Kufri 2023.1", ["Not available in Kufri 2023.1: Priority"]),
+    ],
+)
+def test_the_created_card_names_the_fields_its_release_does_not_have(
+    launch, release: str, expected: list[str]
+) -> None:
+    app, *_ = launch(create_label(), make_draft())
+    app.sidebar.selectbox(key="release").select(release).run()
+    say(app, REQUEST)
+    buttons(app, "Approve")[0].click().run()
+    assert not app.exception
+    assert captions(app) == expected
+
+
 def test_reset_clears_the_conversation_and_any_waiting_draft(launch) -> None:
     app, _, _, creator = launch(create_label(), make_draft())
     say(app, REQUEST)

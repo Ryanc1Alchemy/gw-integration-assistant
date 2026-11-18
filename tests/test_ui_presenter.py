@@ -404,3 +404,24 @@ def test_a_line_starting_with_a_pipe_but_no_dashes_row_is_plain_escaped_text() -
 def test_plain_quotes_keep_their_lines_and_lose_leading_spaces() -> None:
     out = quote_markdown("    POST /auth/token\n    Content-Type: x")
     assert out.startswith("POST") and "  \nContent" in out
+
+
+def test_the_caption_lists_the_fields_a_release_lacks_and_is_empty_when_it_has_all() -> (
+    None
+):
+    from ui.presenter import unavailable_caption
+
+    assert unavailable_caption("Claim", "Kufri 2024.1") is None
+    assert unavailable_caption("Activity", "Kufri 2023.2") is None
+    assert (
+        unavailable_caption("Claim", "Kufri 2023.2")
+        == "Not available in Kufri 2023.2: Reopen reason"
+    )
+    assert (
+        unavailable_caption("Claim", "Kufri 2023.1")
+        == "Not available in Kufri 2023.1: Total incurred loss, Reopen reason"
+    )
+    assert (
+        unavailable_caption("Activity", "Kufri 2023.1")
+        == "Not available in Kufri 2023.1: Priority"
+    )

@@ -2,6 +2,7 @@
 
 import re
 from functools import cache
+from typing import Any
 
 from data_pack.loaders import SupportedRelease, load_supported_releases
 
@@ -61,3 +62,89 @@ def _version(release: str) -> tuple[int, int]:
 def supports(release: str, feature: str) -> bool:
     """Whether the release supports the feature, according to the trainer's version notes."""
     return _version(release) >= FEATURE_INTRODUCED_IN[feature]
+
+
+# Every field of the trainer's Claim, Activity and ActivityCreate schemas (contracts/claimcenter_openapi.json),
+# plus lossDescription, which the claims data has but the schema does not list. None means the field is in
+# every release; a name means it only exists from the release that FEATURE_INTRODUCED_IN gives that feature.
+# Anything that shows claim or activity data must go through fields_for_release, so a field a release
+# does not have can never be shown. A test fails if a schema field is missing from this table.
+FIELD_FEATURES: dict[str, dict[str, str | None]] = {
+    "Claim": {
+        "claimId": None,
+        "claimNumber": None,
+        "status": None,
+        "assignedUser": None,
+        "lossDate": None,
+        "lossType": None,
+        "insuredName": None,
+        "insuredPolicy": None,
+        "totalIncurredLoss": "totalIncurredLoss",
+        "currency": None,  # the docs give no release for it, so it is in every release
+        "reopenReason": "reopenReason",
+        "notes": None,
+        "createdAt": None,
+        "updatedAt": None,
+        "lossDescription": None,
+    },
+    "Activity": {
+        "activityId": None,
+        "claimId": None,
+        "subject": None,
+        "activityType": None,
+        "dueDate": None,
+        "status": None,
+        "assignedUser": None,
+        "priority": "priority",
+        "notes": None,
+        "createdAt": None,
+        "updatedAt": None,
+    },
+    "ActivityCreate": {
+        "claimId": None,
+        "subject": None,
+        "activityType": None,
+        "dueDate": None,
+        "assignedUser": None,
+        "priority": "priority",
+        "notes": None,
+    },
+}
+
+
+class UnclassifiedFieldError(ValueError):
+    """A record has a field that FIELD_FEATURES does not classify, so no release rule can be applied."""
+
+
+def field_available(record_type: str, field: str, release: str) -> bool:
+    """Whether the release has this field of a Claim, Activity or ActivityCreate."""
+    try:
+        feature = FIELD_FEATURES[record_type][field]
+    except KeyError:
+        raise UnclassifiedFieldError(
+            f"{record_type} field {field!r} is not classified in FIELD_FEATURES."
+        ) from None
+    return feature is None or supports(release, feature)
+
+
+def fields_for_release(
+    record_type: str, record: dict[str, Any], release: str
+) -> dict[str, Any]:
+    """A copy of a claim or activity without the fields the release does not have.
+
+    An unclassified field raises, so a new field cannot slip through unfiltered.
+    """
+    return {
+        field: value
+        for field, value in record.items()
+        if field_available(record_type, field, release)
+    }
+
+
+def unavailable_fields(record_type: str, release: str) -> list[str]:
+    """The fields of this record type that the release does not have, in table order."""
+    return [
+        field
+        for field in FIELD_FEATURES[record_type]
+        if not field_available(record_type, field, release)
+    ]

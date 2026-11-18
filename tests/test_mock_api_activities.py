@@ -109,15 +109,16 @@ def test_a_given_assignee_and_notes_are_kept(
 
 @pytest.mark.parametrize(
     ("release", "expected"),
-    [("Kufri 2024.1", "high"), ("Kufri 2023.2", "high"), ("Kufri 2023.1", "normal")],
+    [("Kufri 2024.1", "high"), ("Kufri 2023.2", "high"), ("Kufri 2023.1", None)],
 )
 def test_priority_is_kept_except_on_the_release_that_predates_it(
     client: TestClient, headers: dict[str, str], release: str, expected: str
 ) -> None:
-    """Release 2023.1 silently ignores the priority field, as the trainer's notes say."""
+    """Release 2023.1 ignores the priority field, so its response has no priority at all."""
     response = create(client, headers, GOOD | {"priority": "high"}, release=release)
     assert response.status_code == 201
-    assert response.json()["priority"] == expected
+    assert response.json().get("priority") == expected
+    assert ("priority" in response.json()) == (expected is not None)
 
 
 def test_a_reopened_claim_accepts_activities(
@@ -391,7 +392,9 @@ def test_golden_case_g14_priority_is_ignored_on_the_deprecated_release(
     )
     assert response.status_code == case["expect"]["http_status"]
     assert sent["priority"] == "high"
-    assert response.json()["priority"] == "normal"  # priority_ignored
+    assert (
+        "priority" not in response.json()
+    )  # priority_ignored: a release without it shows none
 
 
 def test_the_store_refuses_a_key_it_has_already_seen(clock: FakeClock) -> None:
