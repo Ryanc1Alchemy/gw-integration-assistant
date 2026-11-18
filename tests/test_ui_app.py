@@ -216,11 +216,8 @@ def test_a_claim_shows_facts_in_a_table_then_the_checked_wording(launch) -> None
     assert facts["Assigned to"] == "adj_jones" and facts["Insured"] == "Maria Ionescu"
     assert facts["Total incurred loss"] == "4,200.00 EUR"
     text = page_text(app)
-    assert (
-        "In short" in text
-        and "Written by the AI" in text
-        and GOOD.split(";")[0] in text
-    )
+    assert "In short (AI summary)" in text and GOOD.split(";")[0] in text
+    assert "Written by the AI" not in text  # the owner does not want this line shown
 
 
 def test_a_claim_without_wording_says_so_and_still_shows_the_facts(launch) -> None:
@@ -371,7 +368,12 @@ def test_changing_the_release_starts_a_new_conversation_and_updates_the_badge(
 
 
 def captions(app: AppTest) -> list[str]:
-    return [c.value for c in app.caption if str(c.value).startswith("Not available")]
+    """The red one-line lists of fields the release lacks, without the colour markup."""
+    return [
+        str(m.value).removeprefix(":red[**").removesuffix("**]")
+        for m in app.markdown
+        if str(m.value).startswith(":red[**Not available")
+    ]
 
 
 @pytest.mark.parametrize(
@@ -412,6 +414,60 @@ def test_the_created_card_names_the_fields_its_release_does_not_have(
     buttons(app, "Approve")[0].click().run()
     assert not app.exception
     assert captions(app) == expected
+
+
+def infos(app: AppTest) -> list[str]:
+    """The red "not available" sentences (shown as error boxes so they stand out)."""
+    return [str(e.value) for e in app.error]
+
+
+def test_asking_for_a_field_the_release_lacks_shows_the_plain_sentence_in_the_claim_card(
+    launch,
+) -> None:
+    app, *_ = launch(label("claim_summary", "CLM-2024-001"), narrative())
+    app.sidebar.selectbox(key="release").select("Kufri 2023.1").run()
+    say(app, "What is the reopen reason of CLM-2024-001?")
+    assert not app.exception
+    assert any(
+        "reopen reason" in text and "Kufri 2023.1" in text for text in infos(app)
+    )
+    assert "Reopen reason" not in {k for rows in tables(app) for k in rows}
+
+
+def test_no_sentence_is_shown_on_the_latest_release_or_for_an_ordinary_summary(
+    launch,
+) -> None:
+    app, *_ = launch(label("claim_summary", "CLM-2024-001"), narrative())
+    say(app, "What is the reopen reason of CLM-2024-001?")
+    assert not any("isn't available" in text for text in infos(app))
+    app2, *_ = launch(label("claim_summary", "CLM-2024-001"), narrative())
+    app2.sidebar.selectbox(key="release").select("Kufri 2023.1").run()
+    say(app2, "Summarise claim CLM-2024-001")
+    assert not any("isn't available" in text for text in infos(app2))
+
+
+def test_a_draft_that_asks_for_priority_on_2023_1_shows_the_sentence_and_no_priority(
+    launch,
+) -> None:
+    app, _, _, creator = launch(create_label(), make_draft(priority="high"))
+    app.sidebar.selectbox(key="release").select("Kufri 2023.1").run()
+    say(app, REQUEST + ", high priority")
+    assert not app.exception
+    assert any("Priority" in text and "Kufri 2023.1" in text for text in infos(app))
+    assert "Priority" not in tables(app)[0]
+    assert not app.warning or not any("PRIORITY" in str(w.value) for w in app.warning)
+    buttons(app, "Approve")[0].click().run()
+    assert "priority" not in creator.calls[0][2]
+
+
+def test_a_draft_on_2023_2_keeps_the_priority_and_shows_no_sentence(launch) -> None:
+    app, _, _, creator = launch(create_label(), make_draft(priority="high"))
+    app.sidebar.selectbox(key="release").select("Kufri 2023.2").run()
+    say(app, REQUEST + ", high priority")
+    assert tables(app)[0]["Priority"] == "high"
+    assert not any("isn't available" in text for text in infos(app))
+    buttons(app, "Approve")[0].click().run()
+    assert creator.calls[0][2]["priority"] == "high"
 
 
 def test_reset_clears_the_conversation_and_any_waiting_draft(launch) -> None:
@@ -622,3 +678,24 @@ def test_the_loading_line_checks_again_every_two_seconds_only_while_loading(
     loading.set_result(retriever)
     app.run()
     assert seen == [2, None]  # loaded: it stops asking
+
+
+def test_a_release_that_hides_claim_fields_shows_no_ai_wording_on_the_page(
+    launch,
+) -> None:
+    from assistant.claims import NARRATIVE_WITHHELD_MESSAGE
+
+    app, *_ = launch(label("claim_summary", "CLM-2024-003"), narrative())
+    app.sidebar.selectbox(key="release").select("Kufri 2023.1").run()
+    say(app, "Summarise claim CLM-2024-003")
+    assert not app.exception
+    markdown = [str(m.value) for m in app.markdown]
+    assert "**In short (AI summary)**" not in markdown
+    assert any(NARRATIVE_WITHHELD_MESSAGE in str(c.value) for c in app.caption)
+    assert len(app.expander) == 1  # the claim's own text is one click away
+
+
+def test_the_latest_release_shows_the_ai_wording_on_the_page(launch) -> None:
+    app, *_ = launch(label("claim_summary", "CLM-2024-001"), narrative())
+    say(app, "Summarise claim CLM-2024-001")
+    assert "**In short (AI summary)**" in [str(m.value) for m in app.markdown]

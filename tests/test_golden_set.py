@@ -49,9 +49,9 @@ def _payload(case: dict[str, Any]) -> dict[str, Any]:
     return case_input["payload"]
 
 
-def test_there_are_eighteen_cases_with_sequential_ids() -> None:
-    """The 14 planned cases, G01 to G14, plus the four release-aware cases G15 to G18."""
-    assert [case["id"] for case in CASES] == [f"G{n:02d}" for n in range(1, 19)]
+def test_there_are_twenty_two_cases_with_sequential_ids() -> None:
+    """The 14 planned cases, G01 to G14, plus the release cases G15 to G22."""
+    assert [case["id"] for case in CASES] == [f"G{n:02d}" for n in range(1, 23)]
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case["id"])
@@ -76,13 +76,17 @@ def test_each_acceptance_criterion_has_a_pass_and_a_safe_failure_case() -> None:
 
 
 def test_the_per_release_behaviour_cases_are_present() -> None:
-    """Five cases cover behaviour that differs by release: G14, then G15 to G18."""
+    """Nine cases cover behaviour that differs by release: G14, then G15 to G22."""
     assert [case["id"] for case in CASES if case["criterion"] == "RELEASE"] == [
         "G14",
         "G15",
         "G16",
         "G17",
         "G18",
+        "G19",
+        "G20",
+        "G21",
+        "G22",
     ]
 
 
