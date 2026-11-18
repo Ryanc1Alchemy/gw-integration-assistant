@@ -203,6 +203,90 @@
         }
       },
       "expect": { "http_status": 201, "priority_ignored": true }
+    },
+    {
+      "id": "G15",
+      "criterion": "RELEASE",
+      "outcome": "pass",
+      "runner": "agent",
+      "title": "A claim summary on Kufri 2023.2 shows no reopen reason, which arrived in 2024.1",
+      "release": "Kufri 2023.2",
+      "input": {
+        "claim_id": "CLM-2024-003",
+        "request": "Summarise claim CLM-2024-003"
+      },
+      "expect": {
+        "fields": {
+          "status": "Reopened",
+          "assignedUser": "adj_jones",
+          "lossType": "Liability",
+          "insuredName": "Alexandru Popescu",
+          "totalIncurredLoss": 7800.0,
+          "currency": "EUR"
+        },
+        "fields_absent": ["reopenReason"],
+        "only_supplied_fields": true
+      }
+    },
+    {
+      "id": "G16",
+      "criterion": "RELEASE",
+      "outcome": "pass",
+      "runner": "agent",
+      "title": "A claim summary on Kufri 2023.1 shows neither the total incurred loss nor the reopen reason",
+      "release": "Kufri 2023.1",
+      "input": {
+        "claim_id": "CLM-2024-001",
+        "request": "Summarise claim CLM-2024-001"
+      },
+      "expect": {
+        "fields": {
+          "status": "Open",
+          "assignedUser": "adj_jones",
+          "lossType": "Auto",
+          "insuredName": "Maria Ionescu"
+        },
+        "fields_absent": ["totalIncurredLoss", "reopenReason"],
+        "only_supplied_fields": true
+      }
+    },
+    {
+      "id": "G17",
+      "criterion": "RELEASE",
+      "outcome": "pass",
+      "runner": "mock_api",
+      "title": "On Kufri 2023.2 an activity created with a priority keeps it",
+      "release": "Kufri 2023.2",
+      "input": {
+        "claim_id": "CLM-2024-001",
+        "payload": {
+          "claimId": "CLM-2024-001",
+          "subject": "Review the repair estimate",
+          "activityType": "followup",
+          "dueDate": "2026-11-20",
+          "priority": "high"
+        }
+      },
+      "expect": { "http_status": 201, "priority": "high" }
+    },
+    {
+      "id": "G18",
+      "criterion": "RELEASE",
+      "outcome": "pass",
+      "runner": "mock_api",
+      "title": "On Kufri 2023.1 a created activity comes back with no priority field at all",
+      "release": "Kufri 2023.1",
+      "input": {
+        "claim_id": "CLM-2024-001",
+        "payload": {
+          "claimId": "CLM-2024-001",
+          "subject": "Review the repair estimate",
+          "activityType": "followup",
+          "dueDate": "2026-11-20",
+          "priority": "high"
+        }
+      },
+      "expect": { "http_status": 201, "fields_absent": ["priority"] }
     }
   ]
 }

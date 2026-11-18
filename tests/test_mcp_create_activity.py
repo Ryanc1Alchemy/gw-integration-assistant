@@ -400,12 +400,12 @@ async def test_creating_without_approval_writes_nothing_golden_g13(
 async def test_priority_on_the_old_release_is_ignored_and_a_warning_comes_back(
     server,
 ) -> None:
-    """On 2023.1 the activity is created with the default priority and the user is told."""
+    """On 2023.1 the activity is created, its result shows no priority, and the user is told."""
     draft = DRAFT | {"priority": "high"}
     result = await create(
         server, draft, approve(draft, release="Kufri 2023.1"), release="Kufri 2023.1"
     )
-    assert result["activity"]["priority"] == "normal"
+    assert "priority" not in result["activity"]
     assert [w["code"] for w in result["warnings"]] == ["PRIORITY_IGNORED"]
 
 

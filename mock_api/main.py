@@ -1,7 +1,8 @@
 """The mock ClaimCenter API: health, login, claims and activities.
 
 It follows the trainer's OpenAPI file (``contracts/claimcenter_openapi.json``). Claims are
-returned exactly as supplied in the trainer's ``claims.json``. Editing a claim (PATCH)
+returned as supplied in the trainer's ``claims.json``, without the fields the requested release
+does not have (see ``contracts/releases.py``). Editing a claim (PATCH)
 comes in a later branch.
 """
 
@@ -14,7 +15,11 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from contracts.activity import claim_status_issue, validate_activity
-from contracts.releases import UnknownReleaseError, resolve_release
+from contracts.releases import (
+    UnknownReleaseError,
+    fields_for_release,
+    resolve_release,
+)
 from data_pack.loaders import DATA_DIR, load_json
 from mock_api.activities import (
     ACTIVITY_STATUSES,
@@ -114,8 +119,8 @@ def create_app(settings: Settings) -> FastAPI:
     def get_claim_by_id(
         claimId: str, release: Annotated[str, Depends(request_release)]
     ) -> dict[str, Any]:
-        """Return one claim exactly as supplied, or a 404 if it does not exist."""
-        return find_claim(claimId)
+        """Return one claim as supplied, without the fields the release does not have, or a 404."""
+        return fields_for_release("Claim", find_claim(claimId), release)
 
     @app.get(
         "/claims/{claimId}/activities",
@@ -136,7 +141,10 @@ def create_app(settings: Settings) -> FastAPI:
                 f"status must be one of: {', '.join(ACTIVITY_STATUSES)}. You sent {status!r}.",
                 field="status",
             )
-        return store.list_for_claim(claimId, status)
+        return [
+            fields_for_release("Activity", activity, release)
+            for activity in store.list_for_claim(claimId, status)
+        ]
 
     @app.post(
         "/claims/{claimId}/activities",
@@ -183,7 +191,9 @@ def create_app(settings: Settings) -> FastAPI:
             raise ApiError(
                 409, "DUPLICATE_ACTIVITY", DUPLICATE_MESSAGE, field="Idempotency-Key"
             ) from exc
-        return JSONResponse(activity, status_code=201)
+        return JSONResponse(
+            fields_for_release("Activity", activity, release), status_code=201
+        )
 
     return app
 

@@ -49,9 +49,9 @@ def _payload(case: dict[str, Any]) -> dict[str, Any]:
     return case_input["payload"]
 
 
-def test_there_are_fourteen_cases_with_sequential_ids() -> None:
-    """The set has exactly the 14 planned cases, G01 to G14."""
-    assert [case["id"] for case in CASES] == [f"G{n:02d}" for n in range(1, 15)]
+def test_there_are_eighteen_cases_with_sequential_ids() -> None:
+    """The 14 planned cases, G01 to G14, plus the four release-aware cases G15 to G18."""
+    assert [case["id"] for case in CASES] == [f"G{n:02d}" for n in range(1, 19)]
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case["id"])
@@ -75,9 +75,28 @@ def test_each_acceptance_criterion_has_a_pass_and_a_safe_failure_case() -> None:
         assert outcomes == OUTCOMES, criterion
 
 
-def test_the_per_release_behaviour_case_is_present() -> None:
-    """One case covers a behaviour that differs by release."""
-    assert [case["id"] for case in CASES if case["criterion"] == "RELEASE"] == ["G14"]
+def test_the_per_release_behaviour_cases_are_present() -> None:
+    """Five cases cover behaviour that differs by release: G14, then G15 to G18."""
+    assert [case["id"] for case in CASES if case["criterion"] == "RELEASE"] == [
+        "G14",
+        "G15",
+        "G16",
+        "G17",
+        "G18",
+    ]
+
+
+@pytest.mark.parametrize("case_id", ["G15", "G16"])
+def test_the_release_claim_cases_expect_the_trainers_values_and_missing_fields(
+    case_id: str,
+) -> None:
+    """Fields the case expects equal the claim data; fields it says are absent really are in the data."""
+    case = CASE_BY_ID[case_id]
+    claim = CLAIMS[case["input"]["claim_id"]]
+    for name, value in case["expect"]["fields"].items():
+        assert getattr(claim, name) == value, name
+    for name in case["expect"]["fields_absent"]:
+        assert hasattr(claim, name), name
 
 
 @pytest.mark.parametrize("case_id", ["G01", "G02", "G03"])
