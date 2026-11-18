@@ -233,6 +233,9 @@ def format_answer(text: str) -> str:
     return "\n".join(out).strip()
 
 
+NO_BREAK_SPACE = " "
+
+
 def md_table(
     rows: list[tuple[str, str]], headers: tuple[str, str] = ("Field", "Value")
 ) -> str:
@@ -242,7 +245,11 @@ def md_table(
         return md_escape(" ".join(str(value).split()))
 
     lines = [f"| {headers[0]} | {headers[1]} |", "| --- | --- |"]
-    lines += [f"| {cell(label)} | {cell(value)} |" for label, value in rows]
+    # A label never wraps ("Due date" stays on one line), so the first column is as wide as its longest label.
+    lines += [
+        f"| {cell(label).replace(' ', NO_BREAK_SPACE)} | {cell(value)} |"
+        for label, value in rows
+    ]
     return "\n".join(lines)
 
 

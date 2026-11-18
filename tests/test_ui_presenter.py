@@ -336,9 +336,18 @@ def test_a_table_has_a_header_and_one_row_per_pair_and_no_index_column() -> None
     assert table.split("\n") == [
         "| Field | Value |",
         "| --- | --- |",
-        "| Assigned to | adj\\_jones |",
+        "| Assigned to | adj\\_jones |",
         "| Insured | Maria Ionescu |",
     ]
+
+
+def test_a_label_never_wraps_but_a_value_still_can() -> None:
+    row = md_table([("Total incurred loss", "4,200.00 EUR and more words")]).split(
+        "\n"
+    )[2]
+    label, value = row.strip("|").split("|")
+    assert " " not in label.strip() and " " in label
+    assert value.strip() == "4,200.00 EUR and more words"
 
 
 def test_a_cell_cannot_break_the_table_with_a_bar_or_a_line_break() -> None:
