@@ -106,6 +106,7 @@ def tables(app: AppTest) -> list[dict[str, str]]:
         for row in text.split("\n")[2:]:
             cells = re.split(r"(?<!\\)\|", row.strip()[1:-1])
             label, value = (re.sub(r"\\(.)", r"\1", c.strip()) for c in cells)
+            label = label.replace(" ", " ")
             rows[label] = value
         found.append(rows)
     return found
