@@ -19,6 +19,7 @@ from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
 from assistant.retriever import CrossReleaseError, Hit, Retriever
+from contracts.release_messages import no_documentation_message
 
 MAX_ATTEMPTS = 2
 _MARKER = re.compile(r"\[(\d+)\]")
@@ -204,7 +205,7 @@ def answer_question(
     if result.status == "no_documentation_for_release":
         return _fixed(
             "no_documentation_for_release",
-            f"There is no documentation for {product} {release}, so I can't answer from it.",
+            no_documentation_message(release),
             product,
             release,
             0,

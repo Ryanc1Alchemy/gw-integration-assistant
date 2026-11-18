@@ -20,7 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import streamlit as st  # noqa: E402
 
-from assistant.activities import created_rows, draft_rows  # noqa: E402
+from assistant.activities import created_rows, draft_rows
+from assistant.claims import NARRATIVE_WITHHELD_MESSAGE  # noqa: E402
 from contracts.releases import latest_release, supported_releases  # noqa: E402
 from ui import runtime  # noqa: E402
 from ui.presenter import (  # noqa: E402
@@ -187,7 +188,9 @@ def draw_unavailable(record_type: str) -> None:
     """A caption naming the fields the selected release does not have. Nothing on the latest release."""
     caption = unavailable_caption(record_type, st.session_state.release)
     if caption:
-        st.caption(caption)
+        st.markdown(
+            f":red[**{caption}**]"
+        )  # full-strength red, so it stands out from the grey captions
 
 
 def draw_claim(result: dict[str, Any]) -> None:
@@ -201,11 +204,14 @@ def draw_claim(result: dict[str, Any]) -> None:
         )
         st.caption("Facts written by code, straight from the claim record.")
         table([(f["label"], f["value"]) for f in result["facts"]])
+        for sentence in result.get("not_available", []):
+            st.error(md_escape(sentence))
         draw_unavailable("Claim")
     if result.get("narrative"):
-        st.markdown("**In short**")
+        st.markdown("**In short (AI summary)**")
         st.markdown(format_answer(result["narrative"]))
-        st.caption("Written by the AI from the notes, then checked against the claim.")
+    elif result.get("status") == "narrative_withheld":
+        st.caption(NARRATIVE_WITHHELD_MESSAGE)
     else:
         st.info("No AI wording was added, because it did not pass the checks.")
     with st.expander("Original text from the claim"):
@@ -240,6 +246,8 @@ def draw_draft(entry: dict[str, Any]) -> None:
         st.markdown("#### Draft activity")
         st.caption("Not created yet. Nothing is written until you approve.")
         table(draft_rows(result["draft"]))
+        for sentence in result.get("not_available", []):
+            st.error(md_escape(sentence))
         st.success("All checks passed.")
         for warning in validation.get("warnings", []):
             st.warning(md_escape(f"{warning['field']}: {warning['message']}"))

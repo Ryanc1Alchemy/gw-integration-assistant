@@ -83,6 +83,7 @@ SYSTEM_PROMPT = (
     "- assignedUser: set it ONLY if the user names someone; otherwise leave it out.\n"
     "- priority: set it ONLY if the user says how urgent it is (low, normal or high); otherwise "
     "leave it out.\n"
+    "- subject and notes: write any date as DD/MM/YYYY. Only dueDate uses YYYY-MM-DD.\n"
     "- notes: optional, at most 500 characters. Use only facts from the claim data or the user's "
     "request. Restate facts only: do not add reasons, purposes or opinions the user did not give. "
     "Write numbers as digits. Give no advice or prediction.\n"
@@ -177,6 +178,26 @@ def build_feedback(errors: list[Issue], problems: list[str]) -> str:
     )
 
 
+_ISO_DATE_IN_TEXT = re.compile(r"(?<![\d-])(\d{4})-(\d{2})-(\d{2})(?![\d-])")
+
+
+def uk_dates(text: str) -> str:
+    """Dates written as 2024-09-15 inside free text become 15/09/2024, like every other date on the card.
+
+    Only real calendar dates are changed, and only in the text it is given (the subject and the notes):
+    the due date field itself stays YYYY-MM-DD because that is what the API takes.
+    """
+
+    def convert(match: re.Match[str]) -> str:
+        try:
+            date(int(match[1]), int(match[2]), int(match[3]))
+        except ValueError:
+            return match[0]
+        return f"{match[3]}/{match[2]}/{match[1]}"
+
+    return _ISO_DATE_IN_TEXT.sub(convert, text)
+
+
 def _uk_date(value: Any) -> str:
     """An ISO date as DD/MM/YYYY; anything else is shown as it is."""
     try:
@@ -222,9 +243,12 @@ def render_ready(
     warnings: list[Issue],
     notes: list[str] | None = None,
     key: str | None = None,
+    not_available: list[str] | None = None,
 ) -> str:
     """The card for a draft that passed every check, with anything the person should look at twice."""
     lines = ["Draft activity (not created yet):", *draft_lines(payload), ""]
+    if not_available:
+        lines += [*not_available, ""]
     if warnings:
         lines += ["Checks passed, with warnings:", *_issue_lines(warnings)]
     else:

@@ -62,7 +62,10 @@ def test_a_release_with_no_documents_says_so_and_exits_one_without_asking_the_mo
     """The fixed message is printed and the model is never called."""
     code, output, drafter = run([QUESTION, "--release", "Kufri 2023.2"], store, GOOD)
     assert code == 1
-    assert "no documentation for Guidewire ClaimCenter Kufri 2023.2" in output
+    assert (
+        "Kufri 2023.2 has no documentation available, so I can't answer this for that release."
+        in output
+    )
     assert "Sources" not in output
     assert drafter.releases == []
 

@@ -34,7 +34,7 @@ _DATE_PARTS = re.compile(r"[-/]")
 
 # The only fields the model sees and may retell. Everything else is shown by code.
 NARRATIVE_FIELDS = ("lossDescription", "notes", "reopenReason")
-NarrativeStatus = Literal["ok", "narrative_unavailable"]
+NarrativeStatus = Literal["ok", "narrative_unavailable", "narrative_withheld"]
 
 # Fixed labels, in the order a reader expects. A field not listed here is still shown, under its own
 # name, so nothing the API returns is dropped. The free text and the currency are handled separately.
@@ -56,6 +56,7 @@ _ORIGINAL_TEXT = (("lossDescription", "Loss description"), ("notes", "Notes"))
 _DATE_FIELDS = ("lossDate", "createdAt", "updatedAt")
 _NOT_LISTED_AS_FACTS = {"lossDescription", "notes", "currency"}
 
+NARRATIVE_WITHHELD_MESSAGE = "No AI wording is shown for this release. The facts and the claim's own text are shown instead."
 NARRATIVE_UNAVAILABLE_MESSAGE = (
     "No AI wording was added, because it did not pass the checks. "
     "The facts and the original text are shown instead."
@@ -123,16 +124,23 @@ def narrative_fields(claim: dict[str, Any]) -> dict[str, str]:
 
 
 def render_claim(
-    claim: dict[str, Any], facts: list[Fact], narrative: str | None
+    claim: dict[str, Any],
+    facts: list[Fact],
+    narrative: str | None,
+    not_available: list[str] | None = None,
+    withheld: bool = False,
 ) -> str:
-    """The reply text: the facts, then the checked AI wording (or why there is none), then the originals."""
-    lines = ["Facts from the claim record:"]
+    """The reply text: any "not available" sentences, the facts, the checked AI wording, then the originals."""
+    lines = [*(not_available or []), *([""] if not_available else [])]
+    lines.append("Facts from the claim record:")
     lines += [f"- {fact.label}: {fact.value}" for fact in facts]
     lines.append("")
     if narrative:
         lines += ["AI wording of the notes (checked against the claim):", narrative]
     else:
-        lines.append(NARRATIVE_UNAVAILABLE_MESSAGE)
+        lines.append(
+            NARRATIVE_WITHHELD_MESSAGE if withheld else NARRATIVE_UNAVAILABLE_MESSAGE
+        )
     originals = [
         f"- {label}: {claim[field]}"
         for field, label in _ORIGINAL_TEXT

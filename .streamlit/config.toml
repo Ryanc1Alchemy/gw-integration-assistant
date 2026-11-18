@@ -3,6 +3,9 @@
 [server]
 # Do not stop the first start to ask for an email address.
 showEmailPrompt = false
+# Only this computer can reach the app, and cross-site requests are refused.
+address = "localhost"
+enableXsrfProtection = true
 
 [browser]
 # Do not send usage statistics.

@@ -524,3 +524,56 @@ def test_a_dictionary_that_does_not_fit_is_refused_by_the_draft_model() -> None:
     fake = FakeStructuredLlm({"claimId": "x"})
     with pytest.raises(ValidationError):
         LlmActivityDrafter(fake).draft(CLAIMS[0], RELEASE, TODAY, [REQUEST])
+
+
+# ---- dates in the subject and notes read DD/MM/YYYY -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Collision on 2024-09-15 near Pitesti.",
+            "Collision on 15/09/2024 near Pitesti.",
+        ),
+        ("From 2024-09-15 to 2024-09-18.", "From 15/09/2024 to 18/09/2024."),
+        ("Already 15/09/2024 here.", "Already 15/09/2024 here."),
+        ("Not a date: 2024-13-45.", "Not a date: 2024-13-45."),
+        (
+            "Claim CLM-2024-001, policy POL-AUTO-77821.",
+            "Claim CLM-2024-001, policy POL-AUTO-77821.",
+        ),
+        ("Reference 12024-09-155 stays.", "Reference 12024-09-155 stays."),
+        ("No dates at all.", "No dates at all."),
+    ],
+)
+def test_iso_dates_in_text_become_day_month_year(text: str, expected: str) -> None:
+    from assistant.activities import uk_dates
+
+    assert uk_dates(text) == expected
+
+
+async def test_dates_in_the_notes_read_day_month_year_but_the_due_date_stays_for_the_api() -> (
+    None
+):
+    drafted = make_draft(
+        subject="Follow up the 2024-09-15 collision",
+        notes="Rear-end collision on 2024-09-15; appointment booked for 2024-09-18.",
+    )
+    state, _, _, checker = await turn(create_label(), drafted)
+    result = state["result"]
+    assert result["status"] == "ready_for_approval"
+    assert result["draft"]["subject"] == "Follow up the 15/09/2024 collision"
+    assert result["draft"]["notes"] == (
+        "Rear-end collision on 15/09/2024; appointment booked for 18/09/2024."
+    )
+    assert result["draft"]["dueDate"] == "2026-11-20"  # the API takes YYYY-MM-DD
+    assert checker.calls[0][2]["notes"] == result["draft"]["notes"]  # checked as shown
+    assert "2024-09-15" not in result["message"]
+    assert "- Due date: 20/11/2026" in result["message"]
+
+
+def test_the_drafting_prompt_asks_for_day_month_year_dates() -> None:
+    from assistant.activities import SYSTEM_PROMPT
+
+    assert "write any date as DD/MM/YYYY" in SYSTEM_PROMPT

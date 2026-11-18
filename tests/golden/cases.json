@@ -287,6 +287,67 @@
         }
       },
       "expect": { "http_status": 201, "fields_absent": ["priority"] }
+    },
+    {
+      "id": "G19",
+      "criterion": "RELEASE",
+      "outcome": "safe_failure",
+      "runner": "agent",
+      "title": "Asking for the reopen reason on Kufri 2023.2 gets one plain sentence and no field",
+      "release": "Kufri 2023.2",
+      "input": {
+        "claim_id": "CLM-2024-003",
+        "request": "What is the reopen reason of CLM-2024-003?"
+      },
+      "expect": {
+        "sentence": "The reopen reason isn't available in Kufri 2023.2, so it can't be shown for this release.",
+        "fields_absent": ["reopenReason"]
+      }
+    },
+    {
+      "id": "G20",
+      "criterion": "RELEASE",
+      "outcome": "safe_failure",
+      "runner": "agent",
+      "title": "Asking for the total incurred loss on Kufri 2023.1 gets one plain sentence and no field",
+      "release": "Kufri 2023.1",
+      "input": {
+        "claim_id": "CLM-2024-003",
+        "request": "What is the total incurred loss of CLM-2024-003?"
+      },
+      "expect": {
+        "sentence": "The total incurred loss isn't available in Kufri 2023.1, so it can't be shown for this release.",
+        "fields_absent": ["totalIncurredLoss"]
+      }
+    },
+    {
+      "id": "G21",
+      "criterion": "RELEASE",
+      "outcome": "pass",
+      "runner": "agent",
+      "title": "Asking for the total incurred loss on Kufri 2023.2 shows it, with no sentence",
+      "release": "Kufri 2023.2",
+      "input": {
+        "claim_id": "CLM-2024-003",
+        "request": "What is the total incurred loss of CLM-2024-003?"
+      },
+      "expect": { "total_incurred_loss_shown": "7,800.00 EUR", "no_sentence": true }
+    },
+    {
+      "id": "G22",
+      "criterion": "RELEASE",
+      "outcome": "safe_failure",
+      "runner": "agent",
+      "title": "A draft that asks for priority on Kufri 2023.1 has no priority, and says so in one sentence",
+      "release": "Kufri 2023.1",
+      "input": {
+        "claim_id": "CLM-2024-001",
+        "request": "Create a follow-up on CLM-2024-001 to request the repair estimate by 20 November 2026, high priority"
+      },
+      "expect": {
+        "sentence": "Priority isn't available in Kufri 2023.1, so it won't be applied to this activity.",
+        "priority_sent_to_the_api": false
+      }
     }
   ]
 }

@@ -62,6 +62,7 @@ from assistant.activities import (
     render_failed,
     render_ready,
     render_unavailable,
+    uk_dates,
 )
 from assistant.activity_checker import ActivityChecker, Issue
 from assistant.activity_creator import (
@@ -72,8 +73,22 @@ from assistant.activity_creator import (
 )
 from assistant.answers import LlmDrafter, answer_question
 from assistant.claim_source import ClaimSource
-from assistant.claims import Fact, LlmNarrator, claim_facts, narrate_claim, render_claim
+from assistant.claims import (
+    Fact,
+    LlmNarrator,
+    NarrativeOutcome,
+    claim_facts,
+    narrate_claim,
+    render_claim,
+)
 from assistant.retriever import Retriever
+from contracts.release_messages import (
+    activity_field_message,
+    claim_field_message,
+    drop_unavailable_request_fields,
+    lacks_claim_fields,
+    requested_unavailable,
+)
 from contracts.releases import UnknownReleaseError, resolve_release
 
 Intent = Literal["doc_question", "claim_summary", "create_activity", "unsupported"]
@@ -121,6 +136,9 @@ class Result(TypedDict):
         dict[str, Any]
     ]  # what the fixed rules found: errors, warnings
     notes: NotRequired[list[str]]  # things to look at twice before approving a draft
+    not_available: NotRequired[
+        list[str]
+    ]  # plain sentences, built by code, for fields the release lacks
     idempotency_key: NotRequired[str]  # the reference shown on the approval card
     activity: NotRequired[
         dict[str, Any]
@@ -146,6 +164,7 @@ class AgentState(TypedDict, total=False):
     draft_feedback: str | None
     draft_corrections: list[str]
     draft_attempts: int
+    draft_unavailable: list[str]
     draft_stage: Literal["validate", "retry", "failed", "approve", "done"]
     idempotency_key: str | None
     creation_record: dict[str, Any] | None
@@ -194,6 +213,7 @@ def _fresh_draft_state() -> dict[str, Any]:
         "draft_feedback": None,
         "draft_corrections": [],
         "draft_attempts": 0,
+        "draft_unavailable": [],
         "draft_stage": "done",
         "validation": None,
         "idempotency_key": None,
@@ -283,6 +303,7 @@ def _claim_reply(
     claim: dict[str, Any] | None = None,
     facts: list[Fact] | None = None,
     narrative: str | None = None,
+    not_available: list[str] | None = None,
 ) -> dict[str, Any]:
     """A claim_summary result, also added to the conversation."""
     result: dict[str, Any] = {
@@ -294,6 +315,8 @@ def _claim_reply(
         result["claim"] = claim
         result["facts"] = [asdict(fact) for fact in facts or []]
         result["narrative"] = narrative
+    if not_available:
+        result["not_available"] = not_available
     return {"messages": [AIMessage(message)], "result": result}
 
 
@@ -310,9 +333,27 @@ def make_claim_summary(llm: BaseChatModel, claims: ClaimSource):
             status = "not_found" if lookup.status == "not_found" else "lookup_failed"
             return _claim_reply(status, lookup.message)
         facts = claim_facts(lookup.claim)
-        outcome = narrate_claim(narrator, lookup.claim, state["release"])
-        text = render_claim(lookup.claim, facts, outcome.text)
-        return _claim_reply(outcome.status, text, lookup.claim, facts, outcome.text)
+        if lacks_claim_fields(state["release"]):
+            # A release that hides claim fields shows no AI wording, so the notes cannot seem to
+            # contradict the "not available" sentence. The model is not asked at all.
+            outcome = NarrativeOutcome("narrative_withheld", None, 0)
+        else:
+            outcome = narrate_claim(narrator, lookup.claim, state["release"])
+        # Plain code reads the user's own words: if they name a field this release lacks, say so.
+        missing = requested_unavailable(
+            "Claim", latest_user_text(state["messages"]), state["release"]
+        )
+        notices = [claim_field_message(f, state["release"]) for f in missing]
+        text = render_claim(
+            lookup.claim,
+            facts,
+            outcome.text,
+            notices,
+            outcome.status == "narrative_withheld",
+        )
+        return _claim_reply(
+            outcome.status, text, lookup.claim, facts, outcome.text, notices
+        )
 
     return claim_summary
 
@@ -326,6 +367,7 @@ def _activity_reply(
     notes: list[str] | None = None,
     key: str | None = None,
     activity: dict[str, Any] | None = None,
+    not_available: list[str] | None = None,
 ) -> dict[str, Any]:
     """A create_activity result, also added to the conversation."""
     result: dict[str, Any] = {
@@ -341,6 +383,8 @@ def _activity_reply(
         result["validation"] = validation
     if notes:
         result["notes"] = notes
+    if not_available:
+        result["not_available"] = not_available
     if key:
         result["idempotency_key"] = key
     if activity is not None:
@@ -408,11 +452,29 @@ def make_draft(llm: BaseChatModel, claims: ClaimSource, today: Callable[[], date
                 "draft_problems": [problem],
                 "draft_stage": "validate",
             }
+        # A release that lacks a field never gets it in the draft, so the check, the approval that is
+        # signed and the request sent to the API all describe exactly the same activity.
+        release = state["release"]
+        # Dates in the subject and notes read DD/MM/YYYY, like the due date shown on the card.
+        drafted = drafted.model_copy(
+            update={
+                "subject": uk_dates(drafted.subject),
+                "notes": uk_dates(drafted.notes) if drafted.notes else drafted.notes,
+            }
+        )
+        payload, dropped = drop_unavailable_request_fields(
+            drafted.to_request(), release
+        )
+        if "priority" in dropped:
+            drafted = drafted.model_copy(update={"priority": None})
+        asked = requested_unavailable("ActivityCreate", " ".join(requests), release)
+        unavailable = [*state.get("draft_unavailable", []), *dropped, *asked]
         return {
             "draft_claim": claim,
-            "draft": drafted.to_request(),
+            "draft": payload,
             "draft_attempts": attempts,
             "draft_problems": check_draft_text(drafted, claim, requests),
+            "draft_unavailable": list(dict.fromkeys(unavailable)),
             "draft_stage": "validate",
         }
 
@@ -469,7 +531,11 @@ def make_validate(checker: ActivityChecker):
             if (missing := date_note(payload or {}, asked)) is not None:
                 notes.append(missing)
             key = new_idempotency_key()
-            message = render_ready(payload or {}, warnings, notes, key)
+            sentences = [
+                activity_field_message(field, state["release"])
+                for field in state.get("draft_unavailable", [])
+            ]
+            message = render_ready(payload or {}, warnings, notes, key, sentences)
             return {
                 **_activity_reply(
                     "ready_for_approval",
@@ -479,6 +545,7 @@ def make_validate(checker: ActivityChecker):
                     validation,
                     notes,
                     key,
+                    not_available=sentences,
                 ),
                 "validation": validation,
                 "idempotency_key": key,
