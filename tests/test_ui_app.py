@@ -53,6 +53,7 @@ def launch(monkeypatch, runner, retriever):
         reports: tuple[ValidationReport, ...] = (VALID,),
         creator: FakeCreator | None = None,
         indexed: dict[str, list[str]] | None = None,
+        backend: str = "local",
     ):
         model = FakeChatModel(*scripted)
         creator = creator or FakeCreator()
@@ -65,7 +66,7 @@ def launch(monkeypatch, runner, retriever):
             today=lambda: TODAY,
         )
         services = runtime.Services(
-            graph, creator, runner, indexed or {PRODUCT: [RELEASE]}
+            graph, creator, runner, indexed or {PRODUCT: [RELEASE]}, backend=backend
         )
         st.cache_resource.clear()
         monkeypatch.setattr(runtime, "build_services", lambda: services)
@@ -196,6 +197,58 @@ def test_quoted_documentation_tables_are_drawn_as_real_tables(launch) -> None:
     assert pipes_as_text == [] and not app.code
 
 
+def test_a_release_without_documentation_is_a_yellow_warning_not_a_red_error(
+    launch,
+) -> None:
+    from contracts.release_messages import no_documentation_message
+
+    app, *_ = launch(label("doc_question"))
+    app.sidebar.selectbox(key="release").select("Kufri 2023.1").run()
+    say(app, QUESTION)
+    assert not app.exception
+    message = no_documentation_message("Kufri 2023.1")
+    assert [
+        str(w.value) for w in app.warning if "no documentation" in str(w.value)
+    ] == [message]
+    assert not app.error  # expected, safe behaviour is not an error
+    assert "Sources" not in page_text(app)
+
+
+def test_the_no_documentation_message_names_only_the_selected_release_twice(
+    launch,
+) -> None:
+    app, *_ = launch(label("doc_question"))
+    app.sidebar.selectbox(key="release").select("Kufri 2023.2").run()
+    say(app, QUESTION)
+    shown = next(
+        str(w.value) for w in app.warning if "no documentation" in str(w.value)
+    )
+    assert shown.count("Kufri 2023.2") == 2
+    assert "Kufri 2024.1" not in shown and "Kufri 2023.1" not in shown
+    assert "introduc" not in shown.lower()
+
+
+def test_a_question_the_documentation_does_not_cover_is_also_a_yellow_warning(
+    launch,
+) -> None:
+    app, *_ = launch(
+        label("doc_question"),
+        draft("unused", cited=[]).model_copy(update={"answerable": False}),
+    )
+    say(app, "How do I delete a claim?")
+    assert [str(w.value) for w in app.warning if "covered" in str(w.value)] == [
+        "This isn't covered in the Kufri 2024.1 documentation."
+    ]
+    assert not app.error
+
+
+def test_a_normal_cited_answer_is_neither_a_warning_nor_an_error(launch) -> None:
+    app, *_ = launch(label("doc_question"), draft())
+    say(app, QUESTION)
+    assert not app.error and not app.warning
+    assert "A token lasts 3600 seconds" in page_text(app)
+
+
 def test_an_answer_that_is_not_covered_shows_no_sources(launch) -> None:
     app, *_ = launch(
         label("doc_question"),
@@ -246,7 +299,10 @@ def test_a_draft_shows_the_card_the_checks_the_reference_and_two_buttons(
     rows = tables(app)[0]
     assert rows["Claim"] == "CLM-2024-001" and rows["Due date"] == "20/11/2026"
     assert any("All checks passed" in s.value for s in app.success)
-    assert "Reference (Idempotency-Key):" in page_text(app)
+    # the key is a technical detail: inside a collapsed expander, not loose on the card
+    assert [e.label for e in app.expander] == ["Technical details"]
+    assert "Idempotency-Key:" in page_text(app)
+    assert "Reference (Idempotency-Key)" not in page_text(app)
     assert len(buttons(app, "Approve")) == 1 and len(buttons(app, "Reject")) == 1
     assert creator.calls == []
 
@@ -368,11 +424,11 @@ def test_changing_the_release_starts_a_new_conversation_and_updates_the_badge(
 
 
 def captions(app: AppTest) -> list[str]:
-    """The red one-line lists of fields the release lacks, without the colour markup."""
+    """The orange one-line lists of fields the release lacks, without the colour markup."""
     return [
-        str(m.value).removeprefix(":red[**").removesuffix("**]")
+        str(m.value).removeprefix(":orange[**").removesuffix("**]")
         for m in app.markdown
-        if str(m.value).startswith(":red[**Not available")
+        if str(m.value).startswith(":orange[**This release doesn't include")
     ]
 
 
@@ -380,10 +436,18 @@ def captions(app: AppTest) -> list[str]:
     ("release", "expected"),
     [
         ("Kufri 2024.1", []),
-        ("Kufri 2023.2", ["Not available in Kufri 2023.2: Reopen reason"]),
+        (
+            "Kufri 2023.2",
+            [
+                "This release doesn't include this claim field, so it isn't shown: Reopen reason"
+            ],
+        ),
         (
             "Kufri 2023.1",
-            ["Not available in Kufri 2023.1: Total incurred loss, Reopen reason"],
+            [
+                "This release doesn't include these claim fields, so they aren't shown: "
+                "Total incurred loss, Reopen reason"
+            ],
         ),
     ],
 )
@@ -402,7 +466,12 @@ def test_the_claim_card_names_the_fields_its_release_does_not_have(
     [
         ("Kufri 2024.1", []),
         ("Kufri 2023.2", []),
-        ("Kufri 2023.1", ["Not available in Kufri 2023.1: Priority"]),
+        (
+            "Kufri 2023.1",
+            [
+                "This release doesn't include this activity field, so it isn't used: Priority"
+            ],
+        ),
     ],
 )
 def test_the_created_card_names_the_fields_its_release_does_not_have(
@@ -417,8 +486,8 @@ def test_the_created_card_names_the_fields_its_release_does_not_have(
 
 
 def infos(app: AppTest) -> list[str]:
-    """The red "not available" sentences (shown as error boxes so they stand out)."""
-    return [str(e.value) for e in app.error]
+    """The yellow "not available" sentences (warning boxes: expected, safe behaviour, not errors)."""
+    return [str(w.value) for w in app.warning]
 
 
 def test_asking_for_a_field_the_release_lacks_shows_the_plain_sentence_in_the_claim_card(
@@ -431,6 +500,7 @@ def test_asking_for_a_field_the_release_lacks_shows_the_plain_sentence_in_the_cl
     assert any(
         "reopen reason" in text and "Kufri 2023.1" in text for text in infos(app)
     )
+    assert not app.error  # expected, safe behaviour: a yellow warning, not a red error
     assert "Reopen reason" not in {k for rows in tables(app) for k in rows}
 
 
@@ -454,6 +524,7 @@ def test_a_draft_that_asks_for_priority_on_2023_1_shows_the_sentence_and_no_prio
     say(app, REQUEST + ", high priority")
     assert not app.exception
     assert any("Priority" in text and "Kufri 2023.1" in text for text in infos(app))
+    assert not app.error  # a yellow warning, not a red error
     assert "Priority" not in tables(app)[0]
     assert not app.warning or not any("PRIORITY" in str(w.value) for w in app.warning)
     buttons(app, "Approve")[0].click().run()
@@ -692,6 +763,7 @@ def test_a_release_that_hides_claim_fields_shows_no_ai_wording_on_the_page(
     markdown = [str(m.value) for m in app.markdown]
     assert "**In short (AI summary)**" not in markdown
     assert any(NARRATIVE_WITHHELD_MESSAGE in str(c.value) for c in app.caption)
+    assert NARRATIVE_WITHHELD_MESSAGE == "No AI summary for this release."
     assert len(app.expander) == 1  # the claim's own text is one click away
 
 
@@ -699,3 +771,19 @@ def test_the_latest_release_shows_the_ai_wording_on_the_page(launch) -> None:
     app, *_ = launch(label("claim_summary", "CLM-2024-001"), narrative())
     say(app, "Summarise claim CLM-2024-001")
     assert "**In short (AI summary)**" in [str(m.value) for m in app.markdown]
+
+
+# ---- which search is active: not shown on the page --------------------------------------------
+
+
+def test_the_sidebar_does_not_show_which_search_is_active(launch) -> None:
+    for backend in ("local", "openai"):
+        app, *_ = launch(backend=backend)
+        assert not [c for c in app.sidebar.caption if "Search:" in str(c.value)]
+
+
+def test_the_claim_card_has_no_developer_caption_above_the_facts(launch) -> None:
+    app, *_ = launch(label("claim_summary", "CLM-2024-001"), narrative())
+    say(app, "Summarise claim CLM-2024-001")
+    assert not app.exception
+    assert "Facts written by code" not in page_text(app)

@@ -202,8 +202,10 @@ def test_a_repeated_idempotency_key_is_refused_with_a_clear_message(
     assert body["errors"][0]["field"] == "Idempotency-Key"
     assert body["errors"][0]["message"] == (
         "This activity has already been created. Your approval was used once, so no second "
-        "activity was made. Check the claim's activity list."
+        "activity was made."
     )
+    # the app has no activity list screen, so no message may send the user to one
+    assert "activity list" not in body["errors"][0]["message"]
     assert body["errors"][0]["message"] == DUPLICATE_MESSAGE
     assert len(listing(client, headers).json()) == 1
 

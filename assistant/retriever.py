@@ -16,6 +16,13 @@ class CrossReleaseError(RuntimeError):
     """A piece from another product or release came back. This is a bug, so nothing is returned."""
 
 
+class RetrievalBackendError(RuntimeError):
+    """The search backend could not be reached or used (for example an expired or missing store).
+
+    The message is plain English and never holds the provider's raw error text, which could hold a key.
+    """
+
+
 @dataclass(frozen=True)
 class Hit:
     """One search result: the text of the piece, where it came from, and how similar it is."""

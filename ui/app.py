@@ -69,7 +69,9 @@ st.set_page_config(page_title="ClaimCenter API Assistant", layout="centered")
 @st.cache_resource(show_spinner="Starting the assistant...")
 def get_services() -> runtime.Services:
     """Build the agent once and keep it for every rerun and every session."""
-    return runtime.build_services()
+    services = runtime.build_services()
+    print(f"Search: {services.backend}", flush=True)  # in the terminal, not on the page
+    return services
 
 
 # ---- conversation state -----------------------------------------------------------------------
@@ -166,7 +168,14 @@ def table(rows: list[tuple[str, str]]) -> None:
     st.markdown(md_table(rows))
 
 
+# When the documentation cannot answer, that is expected and safe, so it is a yellow warning, not a red error.
+NOT_ANSWERED = ("no_documentation_for_release", "not_in_documentation")
+
+
 def draw_answer(result: dict[str, Any]) -> None:
+    if result.get("status") in NOT_ANSWERED:
+        st.warning(md_escape(result["message"]))
+        return
     st.markdown(format_answer(result["message"]))
     sources = merge_sources(result.get("citations", []))
     if not sources:
@@ -188,9 +197,8 @@ def draw_unavailable(record_type: str) -> None:
     """A caption naming the fields the selected release does not have. Nothing on the latest release."""
     caption = unavailable_caption(record_type, st.session_state.release)
     if caption:
-        st.markdown(
-            f":red[**{caption}**]"
-        )  # full-strength red, so it stands out from the grey captions
+        # orange text, like the yellow warning boxes, so it stands out from the grey captions
+        st.markdown(f":orange[**{caption}**]")
 
 
 def draw_claim(result: dict[str, Any]) -> None:
@@ -202,10 +210,9 @@ def draw_claim(result: dict[str, Any]) -> None:
         st.markdown(
             f"#### Claim {md_escape(claim['claimId'])} · {md_escape(claim['status'])}"
         )
-        st.caption("Facts written by code, straight from the claim record.")
         table([(f["label"], f["value"]) for f in result["facts"]])
         for sentence in result.get("not_available", []):
-            st.error(md_escape(sentence))
+            st.warning(md_escape(sentence))
         draw_unavailable("Claim")
     if result.get("narrative"):
         st.markdown("**In short (AI summary)**")
@@ -247,7 +254,7 @@ def draw_draft(entry: dict[str, Any]) -> None:
         st.caption("Not created yet. Nothing is written until you approve.")
         table(draft_rows(result["draft"]))
         for sentence in result.get("not_available", []):
-            st.error(md_escape(sentence))
+            st.warning(md_escape(sentence))
         st.success("All checks passed.")
         for warning in validation.get("warnings", []):
             st.warning(md_escape(f"{warning['field']}: {warning['message']}"))
@@ -257,7 +264,8 @@ def draw_draft(entry: dict[str, Any]) -> None:
                 + "\n".join(f"- {md_escape(n)}" for n in result["notes"])
             )
         if result.get("idempotency_key"):
-            st.caption(f"Reference (Idempotency-Key): `{result['idempotency_key']}`")
+            with st.expander("Technical details"):
+                st.caption(f"Idempotency-Key: `{result['idempotency_key']}`")
         if entry["state"] == "active" and entry["waiting"]:
             approve_col, reject_col, _ = st.columns([1, 1, 3])
             approve_col.button(

@@ -14,7 +14,7 @@ from assistant.activity_checker import Issue
 CreationStatus = Literal["created", "duplicate", "refused", "failed"]
 
 UNCERTAIN_MESSAGE = (
-    "I couldn't confirm whether the activity was created. Check the claim's activity list. "
+    "I couldn't confirm whether the activity was created. "
     "Approving again is safe: the same reference number stops a second activity being made."
 )
 

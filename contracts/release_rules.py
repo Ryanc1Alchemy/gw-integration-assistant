@@ -1,6 +1,7 @@
 """Release-aware checks for an activity draft, from the trainer's version notes.
 
-A release that predates a feature handles it in one of two ways, and doc2 section 6 says which:
+A release that predates a feature handles it in one of two ways, and doc2 section 6 says which.
+The messages name only the selected release, never another one or which release introduced a feature (D22):
 a ``priority`` sent to a release before 2023.2 is silently ignored (a warning here), and a
 ``document_request`` sent to a release before 2022.1 is rejected with a 400 (an error here).
 """
@@ -8,13 +9,7 @@ a ``priority`` sent to a release before 2023.2 is silently ignored (a warning he
 from typing import Any
 
 from contracts.activity import ACTIVITY_SCHEMA, ValidationIssue
-from contracts.releases import FEATURE_INTRODUCED_IN, supports
-
-
-def _since(feature: str) -> str:
-    """The release that introduced a feature, as a name such as 'Kufri 2023.2'."""
-    year, number = FEATURE_INTRODUCED_IN[feature]
-    return f"Kufri {year}.{number}"
+from contracts.releases import supports
 
 
 def release_issues(
@@ -34,8 +29,8 @@ def release_issues(
                 field="priority",
                 code="PRIORITY_IGNORED",
                 message=(
-                    f"{release} predates the priority field (introduced in "
-                    f"{_since('priority')}), so the server will ignore it and use the default."
+                    f"Priority isn't available in {release}, so it will be ignored "
+                    "and the default used."
                 ),
             )
         )
@@ -47,8 +42,8 @@ def release_issues(
                 field="activityType",
                 code="ACTIVITY_TYPE_NOT_SUPPORTED",
                 message=(
-                    f"{release} predates the document_request activity type (introduced in "
-                    f"{_since('document_request')}), so the server would reject it."
+                    f"The document_request activity type isn't available in {release}, "
+                    "so the server would reject it."
                 ),
             )
         )

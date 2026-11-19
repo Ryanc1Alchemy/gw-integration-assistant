@@ -108,6 +108,10 @@ def test_the_example_env_file_is_scanned_and_must_hold_names_only(
     assert find_secrets(tmp_path) == [".env.example"]
 
 
+# The only settings that may show a value in .env.example: a choice between fixed words, not a secret.
+NON_SECRET_SETTINGS = {"RETRIEVAL_BACKEND": {"", "local", "openai"}}
+
+
 def test_the_real_env_example_has_names_only() -> None:
     """The committed template lists the variables with no values at all."""
     lines = [
@@ -118,7 +122,8 @@ def test_the_real_env_example_has_names_only() -> None:
     assert lines
     for line in lines:
         name, _, value = line.partition("=")
-        assert name.isupper() and value == "", (
+        allowed = NON_SECRET_SETTINGS.get(name, {""})
+        assert name.isupper() and value in allowed, (
             f"{name} must have no value in .env.example"
         )
 

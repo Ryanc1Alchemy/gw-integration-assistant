@@ -76,7 +76,10 @@ def activity_field_message(field: str, release: str) -> str:
 
 def no_documentation_message(release: str) -> str:
     """The sentence for a documentation question on a release that has no documentation."""
-    return f"{release} has no documentation available, so I can't answer this for that release."
+    return (
+        f"There's no documentation for {release}, so I can't answer this. I won't use another "
+        f"release's documentation, because it may not apply to {release}."
+    )
 
 
 def _pattern(phrase: str) -> re.Pattern[str]:

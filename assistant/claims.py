@@ -56,7 +56,7 @@ _ORIGINAL_TEXT = (("lossDescription", "Loss description"), ("notes", "Notes"))
 _DATE_FIELDS = ("lossDate", "createdAt", "updatedAt")
 _NOT_LISTED_AS_FACTS = {"lossDescription", "notes", "currency"}
 
-NARRATIVE_WITHHELD_MESSAGE = "No AI wording is shown for this release. The facts and the claim's own text are shown instead."
+NARRATIVE_WITHHELD_MESSAGE = "No AI summary for this release."
 NARRATIVE_UNAVAILABLE_MESSAGE = (
     "No AI wording was added, because it did not pass the checks. "
     "The facts and the original text are shown instead."

@@ -143,7 +143,7 @@ def test_the_activity_sentence_is_exactly_the_agreed_wording() -> None:
 def test_the_documentation_sentence_is_exactly_the_agreed_wording() -> None:
     assert (
         no_documentation_message("Kufri 2023.2")
-        == "Kufri 2023.2 has no documentation available, so I can't answer this for that release."
+        == "There's no documentation for Kufri 2023.2, so I can't answer this. I won't use another release's documentation, because it may not apply to Kufri 2023.2."
     )
 
 
@@ -170,7 +170,8 @@ def test_no_sentence_names_another_release_or_says_what_introduced_a_field(
 ) -> None:
     others = [name for name in release_names() if name != release]
     assert not any(other in sentence for other in others)
-    assert re.findall(r"\d{4}\.\d", sentence) in ([], [release[-6:]])
+    # a release number may appear, but only the selected release's (the new documentation sentence says it twice)
+    assert set(re.findall(r"\d{4}\.\d", sentence)) <= {release[-6:]}
     lowered = sentence.lower()
     for banned in ("introduc", "added in", "arrived", "from kufri", "earlier release"):
         assert banned not in lowered
