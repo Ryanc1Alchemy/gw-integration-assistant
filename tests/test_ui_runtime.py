@@ -36,8 +36,8 @@ from ui.presenter import (
 PRODUCT = "Guidewire ClaimCenter"
 RELEASE = "Kufri 2024.1"
 FULL_ENVIRON = {
-    "RETRIEVAL_BACKEND": "local",  # these tests inject their own search; OpenAI search has its own tests
     "OPENAI_API_KEY": "openai-setting-value-for-tests",
+    "OPENAI_VECTOR_STORE_ID": "vs_store_for_tests",  # these tests inject their own search; the OpenAI search has its own tests
     "MOCK_CLIENT_ID": "client-id-value",
     "MOCK_CLIENT_SECRET": "client-secret-value",
     "APPROVAL_SECRET": "approval-secret-value-123456",
@@ -295,7 +295,7 @@ def test_the_setup_checks_do_not_read_the_env_file_when_settings_are_passed_in(
     assert called == []
 
 
-# ---- loading the search model in the background -----------------------------------------------
+# ---- connecting to the document search in the background -----------------------------------------------
 
 
 class Searcher:
@@ -374,15 +374,19 @@ def test_the_status_follows_the_search_model(runner) -> None:
     )
 
 
-def test_the_indexed_releases_come_from_the_documents_instantly_and_match_the_index() -> (
+def test_the_indexed_releases_come_from_the_documents_instantly_and_match_the_store() -> (
     None
 ):
-    from assistant.rag import build_index
-    from assistant.retrieval import indexed_products, indexed_releases
-    from tests.fake_embeddings import FakeEmbeddings
+    """The page's release list is read from the trainer's files, and equals what the store is given."""
+    from assistant.openai_store import section_files
+    from data_pack.loaders import load_docs
 
-    store = build_index(FakeEmbeddings())
-    expected = {p: indexed_releases(store, p) for p in indexed_products(store)}
+    uploaded: dict[str, set[str]] = {}
+    for item in section_files(load_docs()):
+        uploaded.setdefault(item.attributes["product"], set()).add(
+            item.attributes["release"]
+        )
+    expected = {product: sorted(releases) for product, releases in uploaded.items()}
     assert runtime.indexed_from_documents() == expected
 
 
@@ -418,11 +422,9 @@ def test_a_documentation_question_asked_early_waits_then_gets_its_answer(
     waiting: Future = Future()
     graph, creator = lazy_graph(waiting, label("doc_question"), answer_draft())
     svc = services(graph, creator, runner)
-    from assistant.rag import build_index
-    from assistant.retrieval import LocalRetriever
-    from tests.fake_embeddings import FakeEmbeddings
+    from tests.fake_search import offline_retriever
 
-    index = LocalRetriever(build_index(FakeEmbeddings()))
+    index = offline_retriever()
     threading.Timer(0.4, waiting.set_result, args=(index,)).start()
     start = time.time()
     outcome = svc.ask(

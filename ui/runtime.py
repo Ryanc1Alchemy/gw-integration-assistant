@@ -5,10 +5,10 @@ expensive things are built once (see ``get_services`` in ``app.py``), and every 
 to one background event loop, which keeps a single connection to the MCP server open. The MCP server
 runs as its own process over stdio (decision D4); the mock ClaimCenter API runs as another.
 
-The slow part of starting is the search model (about 12 of the 16 seconds), and claims and follow-ups
-do not need it. So the page appears at once: the model loads in a background thread, the agent is given
-a ``LazyRetriever`` that waits for it only when a documentation question is asked, and the MCP server
-is started in the background too.
+The document search is OpenAI's vector store, so there is no model to load: connecting and checking that
+the store is still there takes about a second. It still happens in a background thread, so the page appears
+at once, the agent is given a ``LazyRetriever`` that waits for it only when a documentation question is asked,
+and the MCP server is started in the background too.
 
 Every call to the agent goes through ``Services``, which turns any failure into a plain message
 (known gap G-24) so the page never shows a traceback or a key.
@@ -36,7 +36,6 @@ from assistant.retrieval_backend import (
     BackendSettingsError,
     check_backend_settings,
     make_retriever,
-    read_backend,
 )
 from assistant.retriever import RetrievalBackendError, RetrievalResult, Retriever
 from data_pack.loaders import load_docs
@@ -103,7 +102,9 @@ class LazyRetriever:
         except RetrievalBackendError:
             raise  # it already carries a plain message, e.g. "the document store has expired"
         except Exception as error:
-            raise SearchUnavailable("The search model could not be loaded.") from error
+            raise SearchUnavailable(
+                "The document search could not be loaded."
+            ) from error
         return retriever.retrieve(question, product, release)
 
 
@@ -138,7 +139,7 @@ class Outcome:
 
 @dataclass(frozen=True)
 class Status:
-    """How ready the assistant is. Only documentation questions wait for the search model."""
+    """How ready the assistant is. Only documentation questions wait for the document search."""
 
     ready: bool
     error: str | None = None
@@ -153,12 +154,9 @@ class Services:
     runner: LoopRunner
     indexed: Mapping[str, list[str]] = field(default_factory=dict)
     search: LazyRetriever | None = None
-    backend: str = (
-        "openai"  # which search answers documentation questions: openai or local
-    )
 
     def status(self) -> Status:
-        """Whether the search model has finished loading (always ready when there is nothing to load)."""
+        """Whether the document search has finished connecting (always ready when there is nothing to connect)."""
         if self.search is None or self.search.ready():
             return Status(True)
         if self.search.failed():
@@ -238,19 +236,9 @@ def check_mock_api(base_url: str, timeout: float = 3) -> None:
 
 def connected_openai_search(environ: Mapping[str, str]) -> Retriever:
     """Connect to the OpenAI document store and check it is still there (it expires after 30 idle days)."""
-    retriever = make_retriever("openai", environ)
+    retriever = make_retriever(environ)
     retriever.check_store()  # type: ignore[attr-defined]  # only the OpenAI search has it
     return retriever
-
-
-def load_search() -> Retriever:
-    """Load the embedding model and index the trainer's documents. This is the slow part of starting."""
-    # Imported here, not at the top: these libraries are heavy (PyTorch).
-    from assistant.embeddings import get_embeddings
-    from assistant.rag import build_index
-    from assistant.retrieval import LocalRetriever
-
-    return LocalRetriever(build_index(get_embeddings()))
 
 
 def _load_in_background(
@@ -295,9 +283,11 @@ def indexed_from_documents() -> dict[str, list[str]]:
 
 def build_services(
     environ: Mapping[str, str] | None = None,
-    load: Callable[[], Retriever] = load_search,
+    load: Callable[[], Retriever] | None = None,
 ) -> Services:
-    """Build the real agent quickly: the slow search model loads in the background.
+    """Build the real agent quickly: the document search connects in the background.
+
+    ``load`` replaces the real OpenAI search (tests pass a fake one).
 
     Raises ``SetupError`` with a plain message if a setting is missing or the mock API is down.
     """
@@ -326,15 +316,11 @@ def build_services(
     except RuntimeError as error:
         raise SetupError(str(error)) from error
     try:
-        backend = read_backend(environ)
-        check_backend_settings(backend, environ)
+        check_backend_settings(environ)
     except BackendSettingsError as error:
         raise SetupError(error.message) from error
     check_mock_api(environ.get("MOCK_API_URL") or DEFAULT_API_URL)
-    loader = load
-    if backend == "openai" and load is load_search:
-        loader = lambda: connected_openai_search(environ)  # noqa: E731 - connects, no local model to load
-    search = start_loading(loader)
+    search = start_loading(load or (lambda: connected_openai_search(environ)))
     runner = LoopRunner()
     client = Client(
         StdioTransport(
@@ -353,4 +339,4 @@ def build_services(
         McpActivityChecker(client),
         creator,
     )
-    return Services(graph, creator, runner, indexed_from_documents(), search, backend)
+    return Services(graph, creator, runner, indexed_from_documents(), search)

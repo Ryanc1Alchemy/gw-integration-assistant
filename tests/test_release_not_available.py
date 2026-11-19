@@ -25,8 +25,6 @@ from assistant.graph import build_graph
 from assistant.mcp_activities import McpActivityChecker
 from assistant.mcp_claims import McpClaimSource
 from assistant.mcp_creator import McpActivityCreator
-from assistant.rag import build_index
-from assistant.retrieval import LocalRetriever
 from contracts.release_messages import (
     FIELD_PHRASES,
     activity_field_message,
@@ -39,7 +37,7 @@ from contracts.release_messages import (
 from contracts.releases import release_names, unavailable_fields
 from mcp_server.mock_client import MockApiClient
 from mcp_server.server import build_server
-from tests.fake_embeddings import FakeEmbeddings
+from tests.fake_search import offline_retriever
 from tests.helpers import CLIENT_ID, CLIENT_SECRET
 from tests.test_activity_draft import REQUEST, VALID, create_label, make_draft
 from tests.test_agent_routing import (
@@ -377,7 +375,7 @@ async def test_the_sentence_is_built_when_the_model_is_never_asked_to_write_it()
 async def test_a_documentation_question_on_an_old_release_gets_the_plain_sentence(
     release: str,
 ) -> None:
-    retriever = LocalRetriever(build_index(FakeEmbeddings()))
+    retriever = offline_retriever()
     model = FakeChatModel(label("doc_question"))
     graph = build_graph(
         model, retriever, FakeClaimSource(), FakeChecker(), FakeCreator()
@@ -398,7 +396,7 @@ async def test_a_documentation_question_on_an_old_release_gets_the_plain_sentenc
 
 
 async def test_a_question_that_is_not_covered_on_2024_1_says_so() -> None:
-    retriever = LocalRetriever(build_index(FakeEmbeddings()))
+    retriever = offline_retriever()
     model = FakeChatModel(
         label("doc_question"),
         AnswerDraft(answerable=False, answer="", cited_sources=[]),

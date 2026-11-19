@@ -18,10 +18,8 @@ from assistant.graph import (
     build_graph,
     mentioned_claim_id,
 )
-from assistant.rag import build_index
-from assistant.retrieval import LocalRetriever, retrieve
 from assistant.retriever import RetrievalResult, Retriever
-from tests.fake_embeddings import FakeEmbeddings
+from tests.fake_search import offline_retriever
 
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCT = "Guidewire ClaimCenter"
@@ -307,26 +305,18 @@ def test_the_graph_works_with_a_retriever_that_is_not_the_local_store() -> None:
     ]  # the doc node searched through the interface
 
 
-def test_the_local_search_satisfies_the_interface_and_returns_what_retrieve_returns() -> (
-    None
-):
-    """LocalRetriever is a Retriever, and wraps the existing retrieve() without changing it."""
-    store = build_index(FakeEmbeddings())
-    local = LocalRetriever(store)
-    assert isinstance(local, Retriever)
+def test_the_document_search_satisfies_the_interface_and_respects_k() -> None:
+    """The real OpenAI retriever is a Retriever, and returns at most k hits."""
+    search = offline_retriever()
+    assert isinstance(search, Retriever)
     question = "how long does an access token last"
-    assert local.retrieve(question, PRODUCT, CURRENT) == retrieve(
-        store, question, PRODUCT, CURRENT
-    )
-    assert (
-        len(LocalRetriever(store, k=2).retrieve(question, PRODUCT, CURRENT).hits) == 2
-    )
+    assert search.retrieve(question, PRODUCT, CURRENT).status == "ok"
+    assert len(offline_retriever(k=2).retrieve(question, PRODUCT, CURRENT).hits) == 2
 
 
 def test_hits_carry_only_plain_values() -> None:
     """A hit holds strings and a score, not a LangChain Document, so any backend can return it."""
-    store = build_index(FakeEmbeddings())
-    hit = LocalRetriever(store).retrieve("tokens", PRODUCT, CURRENT).hits[0]
+    hit = offline_retriever().retrieve("tokens", PRODUCT, CURRENT).hits[0]
     assert {type(getattr(hit, name)) for name in ("text", "product", "release")} == {
         str
     }
@@ -338,7 +328,7 @@ def test_the_graph_imports_no_vector_store_and_no_openai_code() -> None:
     """The graph module depends on the interface only: importing it loads no search or OpenAI code."""
     code = (
         "import sys, assistant.graph;"
-        "bad = [m for m in ('assistant.retrieval', 'openai', 'torch', 'langchain_openai',"
+        "bad = [m for m in ('assistant.openai_retriever', 'assistant.openai_store', 'openai', 'torch', 'langchain_openai',"
         " 'langchain_core.vectorstores') if m in sys.modules];"
         "print(bad)"
     )

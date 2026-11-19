@@ -5,7 +5,7 @@ Start everything with one command:
     uv run python -m ui.launch
 
 Streamlit runs this script again on every click. The agent and the tools are built once and cached, and
-the slow search model loads in the background so the page appears at once. The conversation lives in
+the document search connects in the background so the page appears at once. The conversation lives in
 ``st.session_state``. Nothing is created until the person clicks Approve, and a new message replaces a
 waiting draft, so a stale card can never be approved.
 """
@@ -46,10 +46,6 @@ INTRO = (
     "Nothing is created until you click **Approve**."
 )
 LOADING = "Getting ready: connecting to the document search. Claims and follow-ups already work."
-LOADING_LOCAL = (  # only when RETRIEVAL_BACKEND=local, which loads a search model on this computer
-    "Getting ready: the search model is loading in the background (about 15 seconds the first time). "
-    "Claims and follow-ups already work."
-)
 SLOW_FIRST_QUESTION = (
     "Working on it. The document search is still getting ready, so a documentation question "
     "may take a little longer."
@@ -70,9 +66,7 @@ st.set_page_config(page_title="ClaimCenter API Assistant", layout="centered")
 @st.cache_resource(show_spinner="Starting the assistant...")
 def get_services() -> runtime.Services:
     """Build the agent once and keep it for every rerun and every session."""
-    services = runtime.build_services()
-    print(f"Search: {services.backend}", flush=True)  # in the terminal, not on the page
-    return services
+    return runtime.build_services()
 
 
 # ---- conversation state -----------------------------------------------------------------------
@@ -336,14 +330,14 @@ def draw_entry(entry: dict[str, Any], repeatable_id: int) -> None:
 
 
 def _status_body(services: runtime.Services, was_ready: bool) -> None:
-    """The loading line. While the search model loads it checks again every two seconds."""
+    """The loading line. While the document search connects it checks again every two seconds."""
     status = services.status()
     if status.ready and not was_ready:
         st.rerun()  # one full refresh, then this line disappears and stops checking
     if status.error:
         st.warning(status.error)
     elif not status.ready:
-        st.caption(LOADING_LOCAL if services.backend == "local" else LOADING)
+        st.caption(LOADING)
 
 
 def draw_status(services: runtime.Services) -> None:

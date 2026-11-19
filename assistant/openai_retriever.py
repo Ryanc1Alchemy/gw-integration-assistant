@@ -1,12 +1,11 @@
 """Search the trainer's documents in OpenAI's hosted vector store, behind the Retriever interface.
 
-This is the main search backend (``RETRIEVAL_BACKEND=openai``). It returns exactly the same
-provider-neutral ``RetrievalResult`` as the local search, so the citation check, the release rule (D22)
-and the page keep working unchanged.
+This is the document search. It returns a provider-neutral ``RetrievalResult``, so the citation check, the
+release rule (D22) and the page do not depend on which store answers.
 
 * Every search carries a filter on the product AND the release, so the store ranks only the selected
   release's documents. A release with no documents returns no hits and the same "no documentation
-  available for this release" status as the local search.
+  available for this release" status.
 * Each file in the store is one whole section of a trainer document (see ``assistant.openai_store``),
   so a hit on a table returns the whole table.
 * A final guard refuses a result from another product or release, or one without its labels, so a

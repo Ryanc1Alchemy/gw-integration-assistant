@@ -10,7 +10,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from assistant import llm as llm_module
 from assistant.answers import SYSTEM_PROMPT, AnswerDraft, LlmDrafter, format_sources
-from assistant.retrieval import Hit
+from assistant.retriever import Hit
 
 ROOT = Path(__file__).resolve().parents[1]
 KEY = "not-a-real-key-for-tests-123456"
@@ -193,7 +193,7 @@ def test_get_llm_without_a_key_stops_before_creating_a_model(monkeypatch) -> Non
 def test_importing_the_answer_code_does_not_load_the_openai_library() -> None:
     """The model libraries are only loaded when a model is first requested."""
     code = (
-        "import sys, assistant.answers, assistant.llm, assistant.ask;"
+        "import sys, assistant.answers, assistant.llm;"
         "print('openai' in sys.modules, 'torch' in sys.modules)"
     )
     result = subprocess.run(

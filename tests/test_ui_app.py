@@ -17,9 +17,8 @@ from streamlit.testing.v1 import AppTest
 from assistant.activity_checker import Issue, ValidationReport
 from assistant.activity_creator import CreationResult
 from assistant.graph import build_graph
-from assistant.rag import build_index
-from assistant.retrieval import LocalRetriever
-from tests.fake_embeddings import FakeEmbeddings
+from assistant.openai_retriever import OpenAIRetriever
+from tests.fake_search import offline_retriever
 from tests.test_activity_draft import REQUEST, VALID, create_label, make_draft
 from tests.test_agent_doc_qa import QUESTION, draft
 from tests.test_agent_routing import FakeChatModel, FakeChecker, FakeCreator, label
@@ -40,8 +39,8 @@ def runner() -> runtime.LoopRunner:
 
 
 @pytest.fixture(scope="module")
-def retriever() -> LocalRetriever:
-    return LocalRetriever(build_index(FakeEmbeddings()))
+def retriever() -> OpenAIRetriever:
+    return offline_retriever()
 
 
 @pytest.fixture
@@ -53,7 +52,6 @@ def launch(monkeypatch, runner, retriever):
         reports: tuple[ValidationReport, ...] = (VALID,),
         creator: FakeCreator | None = None,
         indexed: dict[str, list[str]] | None = None,
-        backend: str = "local",
     ):
         model = FakeChatModel(*scripted)
         creator = creator or FakeCreator()
@@ -66,7 +64,7 @@ def launch(monkeypatch, runner, retriever):
             today=lambda: TODAY,
         )
         services = runtime.Services(
-            graph, creator, runner, indexed or {PRODUCT: [RELEASE]}, backend=backend
+            graph, creator, runner, indexed or {PRODUCT: [RELEASE]}
         )
         st.cache_resource.clear()
         monkeypatch.setattr(runtime, "build_services", lambda: services)
@@ -187,7 +185,7 @@ def test_a_cited_answer_shows_its_text_and_merged_sources(launch) -> None:
 def test_quoted_documentation_tables_are_drawn_as_real_tables(launch) -> None:
     app, *_ = launch(
         label("doc_question"),
-        draft("Fields are listed [1][2][3][4][5].", cited=[1, 2, 3, 4, 5]),
+        draft("Fields are listed [1][2][3][4].", cited=[1, 2, 3, 4]),
     )
     say(app, "which fields are required to create an activity")
     quoted = [str(m.value) for m in app.markdown if "| --- |" in str(m.value)]
@@ -691,11 +689,8 @@ def test_the_page_says_it_is_getting_ready_while_the_search_model_loads(
     assert not any("Getting ready" in c.value for c in app.caption)
 
 
-@pytest.mark.parametrize(
-    ("backend", "model_wording"), [("openai", False), ("local", True)]
-)
-def test_the_loading_line_only_talks_about_a_search_model_for_the_local_search(
-    monkeypatch, runner, retriever, backend: str, model_wording: bool
+def test_the_loading_line_talks_about_connecting_to_the_document_search(
+    monkeypatch, runner, retriever
 ) -> None:
     from concurrent.futures import Future
 
@@ -705,15 +700,13 @@ def test_the_loading_line_only_talks_about_a_search_model_for_the_local_search(
     graph = build_graph(
         FakeChatModel(), lazy, FakeClaimSource(), FakeChecker(), creator
     )
-    services = runtime.Services(
-        graph, creator, runner, {PRODUCT: [RELEASE]}, lazy, backend=backend
-    )
+    services = runtime.Services(graph, creator, runner, {PRODUCT: [RELEASE]}, lazy)
     st.cache_resource.clear()
     monkeypatch.setattr(runtime, "build_services", lambda: services)
     app = AppTest.from_file(APP, default_timeout=30).run()
     line = next(c.value for c in app.caption if "Getting ready" in c.value)
-    assert ("15 seconds" in line) is model_wording
-    assert ("search model" in line) is model_wording
+    assert "connecting to the document search" in line
+    assert "15 seconds" not in line and "search model" not in line
     assert "Claims and follow-ups already work" in line
 
 
@@ -808,9 +801,8 @@ def test_the_latest_release_shows_the_ai_wording_on_the_page(launch) -> None:
 
 
 def test_the_sidebar_does_not_show_which_search_is_active(launch) -> None:
-    for backend in ("local", "openai"):
-        app, *_ = launch(backend=backend)
-        assert not [c for c in app.sidebar.caption if "Search:" in str(c.value)]
+    app, *_ = launch()
+    assert not [c for c in app.sidebar.caption if "Search:" in str(c.value)]
 
 
 def test_the_claim_card_has_no_developer_caption_above_the_facts(launch) -> None:
