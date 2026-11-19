@@ -18,6 +18,7 @@ wrong cause, a wrong order of events) gets through, so the original text is alwa
 
 import calendar
 import json
+import logging
 import re
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -26,6 +27,8 @@ from typing import Any, Literal, Protocol
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 2
 _NUMBER = re.compile(r"\d[\d,./\-]*\d|\d")
@@ -570,7 +573,12 @@ def narrate_claim(
     for attempt in range(1, max_attempts + 1):
         try:
             draft = narrator.narrate(fields, release, feedback)
-        except Exception:  # the facts do not depend on the model, so any model failure only drops the wording
+        except Exception as error:  # the facts do not depend on the model, so any model failure only drops the wording
+            # Say why in the terminal log: the error's class name only, never its text (it could hold a key).
+            logger.warning(
+                "AI claim wording unavailable: the model call failed (%s).",
+                type(error).__name__,
+            )
             return NarrativeOutcome("narrative_unavailable", None, attempt)
         problems = [
             *check_summary(draft.narrative, fields),

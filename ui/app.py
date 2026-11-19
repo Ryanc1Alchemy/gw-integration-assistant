@@ -45,12 +45,13 @@ INTRO = (
     "**CLM-2024-002** or **CLM-2024-003**), or ask for a follow-up activity. "
     "Nothing is created until you click **Approve**."
 )
-LOADING = (
+LOADING = "Getting ready: connecting to the document search. Claims and follow-ups already work."
+LOADING_LOCAL = (  # only when RETRIEVAL_BACKEND=local, which loads a search model on this computer
     "Getting ready: the search model is loading in the background (about 15 seconds the first time). "
     "Claims and follow-ups already work."
 )
 SLOW_FIRST_QUESTION = (
-    "Working on it. The search model is still loading, so a documentation question "
+    "Working on it. The document search is still getting ready, so a documentation question "
     "may take a little longer."
 )
 ERROR_STATUSES = {
@@ -342,7 +343,7 @@ def _status_body(services: runtime.Services, was_ready: bool) -> None:
     if status.error:
         st.warning(status.error)
     elif not status.ready:
-        st.caption(LOADING)
+        st.caption(LOADING_LOCAL if services.backend == "local" else LOADING)
 
 
 def draw_status(services: runtime.Services) -> None:

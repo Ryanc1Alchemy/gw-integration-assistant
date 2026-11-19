@@ -53,6 +53,7 @@ SERVER_NAMES = (
     "MOCK_CLIENT_SECRET",
     "APPROVAL_SECRET",
     "MOCK_API_URL",
+    "SHOW_TOOL_ERRORS",  # optional: 1 shows the MCP library's tool-refusal log lines again
 )
 REQUIRED_NAMES = (
     "OPENAI_API_KEY",

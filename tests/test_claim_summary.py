@@ -517,3 +517,21 @@ def test_the_graph_imports_no_mcp_or_mock_api_code() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "[]"
+
+
+def test_a_model_failure_is_logged_with_its_class_name_only(caplog) -> None:
+    class Leaky:
+        def narrate(self, fields, release, feedback=None) -> Narrative:
+            raise ConnectionError("secret text sk-abcdef123456")
+
+    with caplog.at_level("WARNING", logger="assistant.claims"):
+        outcome = narrate_claim(Leaky(), CLAIM, RELEASE)
+    assert outcome.status == "narrative_unavailable"  # the page behaves as before
+    assert "ConnectionError" in caplog.text and "wording unavailable" in caplog.text
+    assert "secret" not in caplog.text and "sk-" not in caplog.text
+
+
+def test_a_working_model_logs_nothing(caplog) -> None:
+    with caplog.at_level("WARNING", logger="assistant.claims"):
+        narrate_claim(ScriptedNarrator(GOOD), CLAIM, RELEASE)
+    assert "wording unavailable" not in caplog.text
