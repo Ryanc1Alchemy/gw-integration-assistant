@@ -612,3 +612,123 @@ def test_a_network_error_while_removing_an_old_file_never_makes_the_script_forge
     assert not any(
         f in client.file_names for f in old[1:]
     )  # the others were replaced as normal
+
+
+# ---- files left behind when a store expires (G-41) --------------------------------------------
+
+
+def test_sync_from_the_command_line_saves_the_uploaded_file_ids(tmp_path: Path) -> None:
+    client = FakeOpenAI()
+    id_file = tmp_path / "saved-id"
+    command(["sync"], client, {"OPENAI_API_KEY": KEY}, id_file=id_file)
+    saved_store = read_saved_store_id(id_file)
+    assert saved_store is not None
+    assert set(store_script.read_saved_file_ids(id_file)) == set(
+        client.stores[saved_store].files
+    )
+    assert len(store_script.read_saved_file_ids(id_file)) == 18
+
+
+def test_the_saved_file_list_is_private_and_next_to_the_saved_id() -> None:
+    assert store_script.STORE_ID_FILE.name == ".env.vector-store"
+    assert store_script._files_path().name == ".env.vector-store-files"
+    rules = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert ".env.*" in rules  # so the list is ignored by Git like the saved ID
+
+
+def test_a_saved_file_list_ignores_anything_that_is_not_a_file_id(
+    tmp_path: Path,
+) -> None:
+    id_file = tmp_path / "saved-id"
+    store_script._files_path(id_file).write_text(
+        "file-abc123\n\nsk-secret\nnot a file\nfile-abc123\nfile-def_4-5\n",
+        encoding="utf-8",
+    )
+    assert store_script.read_saved_file_ids(id_file) == ["file-abc123", "file-def_4-5"]
+    assert store_script.read_saved_file_ids(tmp_path / "missing") == []
+
+
+@pytest.mark.parametrize("how", ["expired", "deleted"])
+def test_files_left_by_an_expired_store_are_removed_by_the_next_sync(
+    tmp_path: Path, how: str
+) -> None:
+    client = FakeOpenAI()
+    id_file = tmp_path / "saved-id"
+    env = {"OPENAI_API_KEY": KEY}
+    command(["sync"], client, env, id_file=id_file)
+    old_store = read_saved_store_id(id_file)
+    assert old_store is not None
+    old_files = set(store_script.read_saved_file_ids(id_file))
+    if how == "expired":
+        client.stores[old_store].status = "expired"  # type: ignore[attr-defined]
+    else:
+        del client.stores[old_store]  # the store and its metadata are gone
+    code, text = command(["sync"], client, env, id_file=id_file)
+    new_store = read_saved_store_id(id_file)
+    assert code == 0 and new_store != old_store and new_store is not None
+    assert "Removed 18 leftover files" in text
+    assert not old_files & set(client.file_names)  # no orphan stays in the project
+    assert set(client.file_names) == set(client.stores[new_store].files)
+    assert set(store_script.read_saved_file_ids(id_file)) == set(
+        client.stores[new_store].files
+    )
+    assert ("vector_stores.delete", old_store) not in client.calls
+
+
+def test_only_project_files_are_removed_and_a_colleagues_files_never_are(
+    tmp_path: Path,
+) -> None:
+    client = FakeOpenAI()
+    colleague_store = client.add_colleague_store()
+    colleague_files = list(client.stores[colleague_store].files)
+    before = client.snapshot_of(colleague_store)
+    # a file that is not ours sneaks into the saved list: it is left alone because of its name
+    client.file_names["file-foreign1"] = "colleague_report.pdf"
+    client.file_text["file-foreign1"] = "theirs"
+    id_file = tmp_path / "saved-id"
+    store_script.save_file_ids(["file-foreign1", "file-gone-already"], id_file)
+    code, _ = command(["sync"], client, {"OPENAI_API_KEY": KEY}, id_file=id_file)
+    assert code == 0
+    assert "file-foreign1" in client.file_names
+    assert client.snapshot_of(colleague_store) == before
+    assert all(f in client.file_names for f in colleague_files)
+    assert colleague_store not in client.touched_stores()
+    assert "file-foreign1" not in store_script.read_saved_file_ids(id_file)
+
+
+def test_a_network_error_keeps_a_leftover_file_listed_for_the_next_sync() -> None:
+    client = FakeOpenAI()
+    first, _ = synced(client)
+    leftover = next(iter(client.stores[first].files))
+    del client.stores[first]  # the store is gone, the files are not
+    real_retrieve = client.files.retrieve
+
+    def retrieve(file_id: str) -> Any:
+        if file_id == leftover:
+            raise ConnectionError("the network dropped")
+        return real_retrieve(file_id)
+
+    client.files.retrieve = retrieve  # type: ignore[method-assign]
+    kept: list[list[str]] = []
+    lines: list[str] = []
+    sync(
+        client,
+        first,
+        DOCS,
+        lines.append,
+        known_file_ids=[leftover],
+        on_files=kept.append,
+    )
+    assert leftover in client.file_names  # not deleted
+    assert leftover in kept[-1]  # and still listed, so the next sync tries again
+
+
+def test_delete_also_removes_the_saved_file_list(tmp_path: Path) -> None:
+    client = FakeOpenAI()
+    id_file = tmp_path / "saved-id"
+    env = {"OPENAI_API_KEY": KEY}
+    command(["sync"], client, env, id_file=id_file)
+    store_id = read_saved_store_id(id_file)
+    command(["delete"], client, env, id_file=id_file, ask=lambda _: store_id)
+    assert not store_script._files_path(id_file).exists()
+    assert not client.file_names  # nothing of ours is left in the project

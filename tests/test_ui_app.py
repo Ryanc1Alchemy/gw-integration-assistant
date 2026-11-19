@@ -691,6 +691,32 @@ def test_the_page_says_it_is_getting_ready_while_the_search_model_loads(
     assert not any("Getting ready" in c.value for c in app.caption)
 
 
+@pytest.mark.parametrize(
+    ("backend", "model_wording"), [("openai", False), ("local", True)]
+)
+def test_the_loading_line_only_talks_about_a_search_model_for_the_local_search(
+    monkeypatch, runner, retriever, backend: str, model_wording: bool
+) -> None:
+    from concurrent.futures import Future
+
+    loading: Future = Future()
+    creator = FakeCreator()
+    lazy = runtime.LazyRetriever(loading)
+    graph = build_graph(
+        FakeChatModel(), lazy, FakeClaimSource(), FakeChecker(), creator
+    )
+    services = runtime.Services(
+        graph, creator, runner, {PRODUCT: [RELEASE]}, lazy, backend=backend
+    )
+    st.cache_resource.clear()
+    monkeypatch.setattr(runtime, "build_services", lambda: services)
+    app = AppTest.from_file(APP, default_timeout=30).run()
+    line = next(c.value for c in app.caption if "Getting ready" in c.value)
+    assert ("15 seconds" in line) is model_wording
+    assert ("search model" in line) is model_wording
+    assert "Claims and follow-ups already work" in line
+
+
 def test_a_search_model_that_failed_to_load_is_a_warning_and_claims_still_work(
     monkeypatch, runner
 ) -> None:

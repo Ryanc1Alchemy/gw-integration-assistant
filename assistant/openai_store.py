@@ -80,6 +80,33 @@ def save_store_id(store_id: str, path: Path | None = None) -> None:
     (path or STORE_ID_FILE).write_text(store_id.strip() + "\n", encoding="utf-8")
 
 
+def _files_path(path: Path | None = None) -> Path:
+    """The private file next to the saved store ID that lists the uploaded files' IDs (also ignored by Git)."""
+    base = path or STORE_ID_FILE
+    return base.with_name(base.name + "-files")
+
+
+def read_saved_file_ids(path: Path | None = None) -> list[str]:
+    """The IDs of the files the last ``sync`` uploaded, kept so an expired store cannot orphan them.
+
+    A store records these in its own metadata, but that vanishes when the store expires, so a copy is kept
+    here. Anything in the file that is not shaped like a file ID is ignored.
+    """
+    try:
+        text = _files_path(path).read_text(encoding="utf-8")
+    except OSError:
+        return []
+    ids = [line.strip() for line in text.splitlines()]
+    return list(
+        dict.fromkeys(i for i in ids if re.fullmatch(r"file-[A-Za-z0-9_-]+", i))
+    )
+
+
+def save_file_ids(file_ids: Sequence[str], path: Path | None = None) -> None:
+    """Remember the uploaded files' IDs, one per line."""
+    _files_path(path).write_text("".join(f"{i}\n" for i in file_ids), encoding="utf-8")
+
+
 def resolve_store_id(
     environ: Mapping[str, str], path: Path | None = None
 ) -> str | None:
@@ -213,8 +240,15 @@ def sync(
     store_id: str | None,
     docs: Iterable[DocExcerpt],
     out: Callable[[str], None] = print,
+    known_file_ids: Sequence[str] = (),
+    on_files: Callable[[list[str]], None] | None = None,
 ) -> str:
-    """Create the store (or reuse the one in ``store_id``) and replace its files with the current docs."""
+    """Create the store (or reuse the one in ``store_id``) and replace its files with the current docs.
+
+    ``known_file_ids`` are files an earlier run saved locally. If that run's store has since expired, its
+    files are still in the OpenAI project, so they are removed now (each only if its name starts with the
+    project's prefix). ``on_files`` is told which files are left at the end, so the caller can save them.
+    """
     files = section_files(docs)
     store = None
     if store_id is not None:
@@ -235,6 +269,8 @@ def sync(
         store_id, old_ids = store.id, []
     else:
         old_ids = decode_ids(store.metadata)
+    # Files the store forgot (it expired) or never recorded are removed with the old ones.
+    old_ids = list(dict.fromkeys([*old_ids, *known_file_ids]))
     uploaded: list[str] = []
     try:
         for item in files:
@@ -270,11 +306,15 @@ def sync(
             out(f"  {old_id}: could not be removed now, so it stays recorded.")
             left.append(old_id)
     client.vector_stores.update(store_id, metadata=encode_ids([*uploaded, *left]))
+    if on_files is not None:
+        on_files([*uploaded, *left])
     removed = len(old_ids) - len(
         left
     )  # includes any file left alone because it was not ours
     if created:
         out(f"Created the vector store and uploaded {len(uploaded)} files.")
+        if old_ids:
+            out(f"Removed {removed} leftover files from the earlier store.")
     else:
         out(
             f"Reused the vector store {store_id}: uploaded {len(uploaded)} files, removed {removed} old ones."
@@ -366,7 +406,12 @@ def main(
         client = client_factory(environ)
         if args.command == "sync":
             new_id = sync(
-                client, store_id, docs if docs is not None else load_docs(), out
+                client,
+                store_id,
+                docs if docs is not None else load_docs(),
+                out,
+                known_file_ids=read_saved_file_ids(id_file),
+                on_files=lambda ids: save_file_ids(ids, id_file),
             )
             save_store_id(new_id, id_file)
             out(
@@ -379,6 +424,7 @@ def main(
             saved = read_saved_store_id(id_file)
             if saved is not None and saved == store_id:
                 (id_file or STORE_ID_FILE).unlink(missing_ok=True)
+                _files_path(id_file).unlink(missing_ok=True)
     except StoreError as error:
         print(str(error), file=sys.stderr)
         return 1

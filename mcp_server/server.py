@@ -6,8 +6,9 @@ The assistant can only reach the mock ClaimCenter API through the tools defined 
 read-only resources: the glossary and the activity schema.
 """
 
+import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
@@ -24,6 +25,27 @@ from contracts.releases import UnknownReleaseError, resolve_release
 from mcp_server.approval import ApprovalError, secret_from_env, verify_approval
 from mcp_server.mock_client import ClientSettings, MockApiClient, MockApiError
 from mcp_server.resources import register_resources
+
+# FastMCP logs "Error calling tool ..." whenever a tool refuses something. Refusals are expected here (an
+# unknown claim, a repeated approval, an invalid draft) and the app shows them as plain messages, so in
+# the terminal those lines only look like failures. The server hides them unless SHOW_TOOL_ERRORS=1.
+TOOL_LOGGER = "fastmcp.server.server"
+SHOW_TOOL_ERRORS = "SHOW_TOOL_ERRORS"
+
+
+class _ExpectedToolErrors(logging.Filter):
+    """Drops only the library's "Error calling tool" lines and nothing else."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not record.getMessage().startswith("Error calling tool")
+
+
+def hide_expected_tool_errors(environ: Mapping[str, str]) -> bool:
+    """Hide the library's tool-refusal log lines unless SHOW_TOOL_ERRORS is 1/true/yes. Returns whether hidden."""
+    if (environ.get(SHOW_TOOL_ERRORS) or "").strip().lower() in ("1", "true", "yes"):
+        return False
+    logging.getLogger(TOOL_LOGGER).addFilter(_ExpectedToolErrors())
+    return True
 
 
 def _utc_now() -> datetime:
@@ -223,4 +245,5 @@ def build_server_from_env() -> FastMCP:
 
 
 if __name__ == "__main__":
+    hide_expected_tool_errors(os.environ)
     build_server_from_env().run(show_banner=False)
