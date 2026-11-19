@@ -297,7 +297,7 @@ _CREATED_LABELS = (
     ("notes", "Notes"),
 )
 _PROBLEM_HEADINGS = {
-    "duplicate": "No second activity was made.",
+    "duplicate": "Nothing new was created.",
     "refused": NOT_CREATED,
     "failed": "The activity was not confirmed.",
 }

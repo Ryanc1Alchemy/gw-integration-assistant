@@ -262,7 +262,7 @@ async def test_an_approval_on_one_thread_does_not_touch_another() -> None:
         (
             CreationResult("duplicate", message="Already created."),
             "duplicate",
-            "No second activity was made.",
+            "Nothing new was created.",
         ),
         (
             CreationResult("failed", message="Could not confirm."),

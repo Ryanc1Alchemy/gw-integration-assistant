@@ -38,7 +38,7 @@ from assistant.retrieval_backend import (
     make_retriever,
     read_backend,
 )
-from assistant.retriever import RetrievalResult, Retriever
+from assistant.retriever import RetrievalBackendError, RetrievalResult, Retriever
 from data_pack.loaders import load_docs
 from mcp_server.approval import secret_from_env
 from ui.presenter import DEFAULT_PRODUCT, SEARCH_UNAVAILABLE, friendly_error
@@ -88,10 +88,19 @@ class LazyRetriever:
         """Whether loading finished with an error."""
         return self._loading.done() and self._loading.exception() is not None
 
+    def problem(self) -> str | None:
+        """A plain message when the search itself said what is wrong (e.g. the document store expired)."""
+        if not self.failed():
+            return None
+        error = self._loading.exception()
+        return str(error) if isinstance(error, RetrievalBackendError) else None
+
     def retrieve(self, question: str, product: str, release: str) -> RetrievalResult:
         """Wait for the index if it is still loading, then search it."""
         try:
             retriever = self._loading.result(timeout=SEARCH_WAIT_SECONDS)
+        except RetrievalBackendError:
+            raise  # it already carries a plain message, e.g. "the document store has expired"
         except Exception as error:
             raise SearchUnavailable("The search model could not be loaded.") from error
         return retriever.retrieve(question, product, release)
@@ -144,7 +153,7 @@ class Services:
     indexed: Mapping[str, list[str]] = field(default_factory=dict)
     search: LazyRetriever | None = None
     backend: str = (
-        "local"  # which search answers documentation questions: local or openai
+        "openai"  # which search answers documentation questions: openai or local
     )
 
     def status(self) -> Status:
@@ -152,7 +161,7 @@ class Services:
         if self.search is None or self.search.ready():
             return Status(True)
         if self.search.failed():
-            return Status(False, SEARCH_UNAVAILABLE)
+            return Status(False, self.search.problem() or SEARCH_UNAVAILABLE)
         return Status(False)
 
     def products(self) -> list[str]:
@@ -224,6 +233,13 @@ def check_mock_api(base_url: str, timeout: float = 3) -> None:
             f"The mock ClaimCenter API is not running at {base_url}. Start it in another "
             f"terminal with:\n\n{START_API_HINT}"
         ) from error
+
+
+def connected_openai_search(environ: Mapping[str, str]) -> Retriever:
+    """Connect to the OpenAI document store and check it is still there (it expires after 30 idle days)."""
+    retriever = make_retriever("openai", environ)
+    retriever.check_store()  # type: ignore[attr-defined]  # only the OpenAI search has it
+    return retriever
 
 
 def load_search() -> Retriever:
@@ -316,7 +332,7 @@ def build_services(
     check_mock_api(environ.get("MOCK_API_URL") or DEFAULT_API_URL)
     loader = load
     if backend == "openai" and load is load_search:
-        loader = lambda: make_retriever("openai", environ)  # noqa: E731 - connects, no local model to load
+        loader = lambda: connected_openai_search(environ)  # noqa: E731 - connects, no local model to load
     search = start_loading(loader)
     runner = LoopRunner()
     client = Client(

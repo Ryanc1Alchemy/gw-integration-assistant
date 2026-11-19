@@ -36,6 +36,7 @@ from ui.presenter import (
 PRODUCT = "Guidewire ClaimCenter"
 RELEASE = "Kufri 2024.1"
 FULL_ENVIRON = {
+    "RETRIEVAL_BACKEND": "local",  # these tests inject their own search; OpenAI search has its own tests
     "OPENAI_API_KEY": "openai-setting-value-for-tests",
     "MOCK_CLIENT_ID": "client-id-value",
     "MOCK_CLIENT_SECRET": "client-secret-value",

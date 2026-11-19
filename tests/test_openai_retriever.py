@@ -12,7 +12,12 @@ from langchain_core.messages import HumanMessage
 
 from assistant.answers import AnswerDraft, answer_question
 from assistant.graph import build_graph
-from assistant.openai_retriever import DEFAULT_K, OpenAIRetriever
+from assistant.openai_retriever import (
+    DEFAULT_K,
+    EXPIRED_MESSAGE,
+    UNREACHABLE_MESSAGE,
+    OpenAIRetriever,
+)
 from assistant.openai_store import sync
 from assistant.retriever import (
     CrossReleaseError,
@@ -241,15 +246,69 @@ def test_an_openai_failure_becomes_a_plain_error_that_never_repeats_the_raw_text
     client.search_error = RuntimeError(f"the provider said no for {leaky}")
     with pytest.raises(RetrievalBackendError) as raised:
         retriever.retrieve(QUESTION, PRODUCT, RELEASE)
-    assert leaky not in str(raised.value) and "sync" in str(raised.value)
+    assert leaky not in str(raised.value)
+    assert str(raised.value) == UNREACHABLE_MESSAGE
 
 
 def test_a_store_that_no_longer_exists_gives_the_same_plain_error(
     client: FakeOpenAI,
 ) -> None:
     gone = OpenAIRetriever(client, "vs_expired")
-    with pytest.raises(RetrievalBackendError):
+    with pytest.raises(RetrievalBackendError) as raised:
         gone.retrieve(QUESTION, PRODUCT, RELEASE)
+    assert str(raised.value) == EXPIRED_MESSAGE
+
+
+def test_the_expired_message_names_the_one_command_that_fixes_it() -> None:
+    assert "expired or was deleted" in EXPIRED_MESSAGE
+    assert "uv run python -m assistant.openai_store sync" in EXPIRED_MESSAGE
+    assert "restart the app" in EXPIRED_MESSAGE
+
+
+def test_the_start_up_check_passes_for_a_store_that_is_there(
+    retriever: OpenAIRetriever,
+) -> None:
+    retriever.check_store()  # no error
+
+
+def test_the_start_up_check_reads_only_its_own_store(
+    client: FakeOpenAI, retriever: OpenAIRetriever
+) -> None:
+    colleague = client.add_colleague_store()
+    before = len(client.calls)
+    retriever.check_store()
+    assert [c[0] for c in client.calls[before:]] == ["vector_stores.retrieve"]
+    assert colleague not in client.touched_stores()
+
+
+def test_the_start_up_check_says_when_the_store_was_deleted(
+    client: FakeOpenAI,
+) -> None:
+    with pytest.raises(RetrievalBackendError) as raised:
+        OpenAIRetriever(client, "vs_gone").check_store()
+    assert str(raised.value) == EXPIRED_MESSAGE
+
+
+def test_the_start_up_check_says_when_the_store_has_expired(
+    client: FakeOpenAI, retriever: OpenAIRetriever
+) -> None:
+    store_id = retriever._store_id
+    client.stores[store_id].status = "expired"  # type: ignore[attr-defined]
+    with pytest.raises(RetrievalBackendError) as raised:
+        retriever.check_store()
+    assert str(raised.value) == EXPIRED_MESSAGE
+
+
+def test_the_start_up_check_does_not_blame_expiry_for_a_network_problem(
+    client: FakeOpenAI, retriever: OpenAIRetriever
+) -> None:
+    client.vector_stores.retrieve = lambda _id: (_ for _ in ()).throw(  # type: ignore[method-assign]
+        ConnectionError("network down sk-abcdefghij1234")
+    )
+    with pytest.raises(RetrievalBackendError) as raised:
+        retriever.check_store()
+    assert str(raised.value) == UNREACHABLE_MESSAGE
+    assert "sk-" not in str(raised.value) and "network down" not in str(raised.value)
 
 
 def test_a_blank_store_id_is_refused(client: FakeOpenAI) -> None:
