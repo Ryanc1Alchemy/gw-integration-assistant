@@ -21,6 +21,9 @@ from assistant.openai_store import (
     decode_ids,
     delete,
     encode_ids,
+    read_saved_store_id,
+    resolve_store_id,
+    save_store_id,
     section_files,
     slug,
     status,
@@ -121,12 +124,12 @@ def test_sync_records_the_ids_of_the_files_it_uploaded() -> None:
     assert set(recorded) == set(client.stores[store_id].files) and len(recorded) == 18
 
 
-def test_sync_prints_the_new_id_and_where_to_put_it() -> None:
+def test_sync_no_longer_asks_anyone_to_copy_an_id_into_env() -> None:
     client = FakeOpenAI()
     store_id, lines = synced(client)
     text = "\n".join(lines)
-    assert f"OPENAI_VECTOR_STORE_ID={store_id}" in text
-    assert "RETRIEVAL_BACKEND=openai" in text
+    assert "Created the vector store and uploaded 18 files" in text
+    assert "OPENAI_VECTOR_STORE_ID=" not in text and "Put this line" not in text
 
 
 def test_the_trainers_files_are_never_changed_or_copied() -> None:
@@ -287,7 +290,7 @@ def test_status_shows_the_name_file_count_and_size() -> None:
 
 
 def test_status_without_an_id_says_so() -> None:
-    with pytest.raises(StoreError, match="OPENAI_VECTOR_STORE_ID"):
+    with pytest.raises(StoreError, match="assistant.openai_store sync"):
         status(FakeOpenAI(), None, lambda _: None)
 
 
@@ -300,9 +303,9 @@ def test_delete_removes_the_store_and_only_the_files_the_script_uploaded() -> No
     assert not (uploaded & set(client.file_names))
 
 
-def test_delete_refuses_without_the_store_id_in_the_settings() -> None:
+def test_delete_refuses_when_no_store_is_set_up() -> None:
     client = FakeOpenAI()
-    with pytest.raises(StoreError, match="OPENAI_VECTOR_STORE_ID"):
+    with pytest.raises(StoreError, match="nothing to delete"):
         delete(client, None, ask=lambda _: "anything", out=lambda _: None)
     assert client.calls == []
 
@@ -371,20 +374,23 @@ def command(
     return code, "\n".join(out)
 
 
-def test_the_command_line_runs_sync_status_and_delete() -> None:
+def test_the_command_line_runs_sync_status_and_delete(tmp_path: Path) -> None:
     client = FakeOpenAI()
-    code, text = command(["sync"], client, {"OPENAI_API_KEY": KEY})
-    assert code == 0
-    store_id = next(
-        line.split("=", 1)[1]
-        for line in text.splitlines()
-        if line.startswith("OPENAI_VECTOR_STORE_ID=")
-    )
-    env = {"OPENAI_API_KEY": KEY, "OPENAI_VECTOR_STORE_ID": store_id}
-    code, text = command(["status"], client, env)
+    id_file = tmp_path / "saved-id"
+    env = {
+        "OPENAI_API_KEY": KEY
+    }  # no OPENAI_VECTOR_STORE_ID anywhere: the saved file is enough
+    code, text = command(["sync"], client, env, id_file=id_file)
+    assert code == 0 and "nothing to put in .env" in text
+    store_id = read_saved_store_id(id_file)
+    assert store_id in client.stores
+    code, text = command(["status"], client, env, id_file=id_file)
     assert code == 0 and EXACT_NAME in text
-    code, text = command(["delete"], client, env, ask=lambda _: store_id)
+    code, text = command(
+        ["delete"], client, env, id_file=id_file, ask=lambda _: store_id
+    )
     assert code == 0 and store_id not in client.stores
+    assert not id_file.exists()  # nothing points at the deleted store any more
 
 
 def test_a_missing_key_gives_a_plain_message_and_nothing_is_called(
@@ -396,35 +402,176 @@ def test_a_missing_key_gives_a_plain_message_and_nothing_is_called(
     assert code == 1 and "OPENAI_API_KEY" in err and out == []
 
 
-def test_the_api_key_is_never_printed(capsys: pytest.CaptureFixture[str]) -> None:
+def test_the_api_key_is_never_printed(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
     client = FakeOpenAI()
-    code, text = command(["sync"], client, {"OPENAI_API_KEY": KEY})
-    store_id = next(
-        line.split("=", 1)[1]
-        for line in text.splitlines()
-        if line.startswith("OPENAI_VECTOR_STORE_ID=")
-    )
-    env = {"OPENAI_API_KEY": KEY, "OPENAI_VECTOR_STORE_ID": store_id}
-    outputs = [text, command(["status"], client, env)[1]]
+    id_file = tmp_path / "saved-id"
+    env = {"OPENAI_API_KEY": KEY}
+    code, text = command(["sync"], client, env, id_file=id_file)
+    outputs = [text, command(["status"], client, env, id_file=id_file)[1]]
     # an error that carries a key-shaped string is shown with it hidden
     leaky = "sk-" + "abcdefghij1234"
     client.vector_stores.retrieve = lambda _id: (_ for _ in ()).throw(
         RuntimeError(f"bad {leaky}")
     )  # type: ignore[method-assign]
-    code, _ = command(["status"], client, env)
+    code, _ = command(["status"], client, env, id_file=id_file)
     seen = capsys.readouterr().err + "".join(outputs)
     assert KEY not in seen and leaky not in seen
 
 
-def test_a_store_id_that_cannot_be_read_gives_a_plain_message(
-    capsys: pytest.CaptureFixture[str],
+def test_a_store_that_no_longer_exists_gives_a_plain_message(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     code, _ = command(
         ["status"],
         FakeOpenAI(),
         {"OPENAI_API_KEY": KEY, "OPENAI_VECTOR_STORE_ID": "vs_missing"},
+        id_file=tmp_path / "none",
     )
-    assert code == 1 and "could not be read" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert code == 1 and "no longer exists" in err and "expired or was deleted" in err
+
+
+def test_a_store_that_cannot_be_reached_gives_a_plain_message(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    client = FakeOpenAI()
+    client.vector_stores.retrieve = lambda _id: (_ for _ in ()).throw(  # type: ignore[method-assign]
+        ConnectionError("network down")
+    )
+    code, _ = command(
+        ["status"],
+        client,
+        {"OPENAI_API_KEY": KEY, "OPENAI_VECTOR_STORE_ID": "vs_any"},
+        id_file=tmp_path / "none",
+    )
+    err = capsys.readouterr().err
+    assert code == 1 and "could not be read" in err and "network down" not in err
+
+
+# ---- the saved store ID (so nobody copies an ID into .env) ----------------------------------------
+
+
+def test_the_saved_id_comes_first_then_the_setting_then_nothing(tmp_path: Path) -> None:
+    saved = tmp_path / "saved-id"
+    assert resolve_store_id({}, saved) is None
+    assert resolve_store_id({"OPENAI_VECTOR_STORE_ID": " vs_env1 "}, saved) == "vs_env1"
+    save_store_id("vs_saved1", saved)
+    assert resolve_store_id({"OPENAI_VECTOR_STORE_ID": "vs_env1"}, saved) == "vs_saved1"
+    assert resolve_store_id({}, saved) == "vs_saved1"
+
+
+@pytest.mark.parametrize("text", ["", "   ", "not an id", "vs_ has space", "sk-secret"])
+def test_a_saved_file_that_holds_anything_but_an_id_is_ignored(
+    tmp_path: Path, text: str
+) -> None:
+    saved = tmp_path / "saved-id"
+    saved.write_text(text, encoding="utf-8")
+    assert read_saved_store_id(saved) is None
+    assert resolve_store_id({"OPENAI_VECTOR_STORE_ID": "vs_env1"}, saved) == "vs_env1"
+
+
+def test_tests_never_see_or_touch_the_real_saved_id_file() -> None:
+    real = ROOT / ".env.vector-store"
+    assert store_script.STORE_ID_FILE != real
+    assert read_saved_store_id() is None  # a fresh clone: nothing saved
+
+
+def test_the_saved_id_file_is_private_and_never_committed() -> None:
+    rules = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert ".env.*" in rules and ".env.vector-store".startswith(".env.")
+    assert store_script.STORE_ID_FILE.name == ".env.vector-store"
+
+
+def test_sync_from_the_command_line_saves_the_id_and_a_second_run_reuses_it(
+    tmp_path: Path,
+) -> None:
+    client = FakeOpenAI()
+    id_file = tmp_path / "saved-id"
+    env = {"OPENAI_API_KEY": KEY}
+    command(["sync"], client, env, id_file=id_file)
+    first = read_saved_store_id(id_file)
+    command(["sync"], client, env, id_file=id_file)
+    assert read_saved_store_id(id_file) == first and list(client.stores) == [first]
+
+
+def test_an_id_that_is_only_in_the_settings_is_saved_after_a_sync(
+    tmp_path: Path,
+) -> None:
+    client = FakeOpenAI()
+    store_id, _ = synced(client)
+    id_file = tmp_path / "saved-id"
+    env = {"OPENAI_API_KEY": KEY, "OPENAI_VECTOR_STORE_ID": store_id}
+    code, _ = command(["sync"], client, env, id_file=id_file)
+    assert code == 0 and read_saved_store_id(id_file) == store_id
+    assert list(client.stores) == [store_id]  # reused, no duplicate
+
+
+@pytest.mark.parametrize("how", ["expired", "deleted"])
+def test_sync_makes_a_new_store_when_the_old_one_expired_or_was_deleted(
+    tmp_path: Path, how: str
+) -> None:
+    client = FakeOpenAI()
+    old_id, _ = synced(client)
+    id_file = tmp_path / "saved-id"
+    save_store_id(old_id, id_file)
+    if how == "expired":
+        client.stores[old_id].status = "expired"  # type: ignore[attr-defined]
+    else:
+        del client.stores[old_id]
+    code, text = command(["sync"], client, {"OPENAI_API_KEY": KEY}, id_file=id_file)
+    new_id = read_saved_store_id(id_file)
+    assert code == 0 and new_id != old_id and new_id in client.stores
+    assert "expired or was deleted" in text and "NEW one" in text
+    assert (
+        "vector_stores.delete",
+        old_id,
+    ) not in client.calls  # the old one is never touched
+
+
+def test_a_stale_id_left_in_env_cannot_send_the_app_back_to_the_dead_store(
+    tmp_path: Path,
+) -> None:
+    client = FakeOpenAI()
+    id_file = tmp_path / "saved-id"
+    env = {"OPENAI_API_KEY": KEY, "OPENAI_VECTOR_STORE_ID": "vs_dead_long_ago"}
+    code, _ = command(["sync"], client, env, id_file=id_file)
+    new_id = read_saved_store_id(id_file)
+    assert code == 0 and new_id in client.stores
+    assert resolve_store_id(env, id_file) == new_id
+
+
+def test_sync_does_not_make_a_second_store_just_because_the_network_failed(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    client = FakeOpenAI()
+    old_id, _ = synced(client)
+    client.vector_stores.retrieve = lambda _id: (_ for _ in ()).throw(  # type: ignore[method-assign]
+        ConnectionError("network down")
+    )
+    id_file = tmp_path / "saved-id"
+    save_store_id(old_id, id_file)
+    code, _ = command(["sync"], client, {"OPENAI_API_KEY": KEY}, id_file=id_file)
+    assert code == 1 and list(client.stores) == [old_id]
+    assert (
+        not client.called("vector_stores.create")
+        or len(client.called("vector_stores.create")) == 1
+    )
+
+
+def test_delete_keeps_a_saved_id_that_points_at_a_different_store(
+    tmp_path: Path,
+) -> None:
+    client = FakeOpenAI()
+    store_id, _ = synced(client)
+    id_file = tmp_path / "saved-id"
+    save_store_id("vs_other_store", id_file)
+    env = {"OPENAI_API_KEY": KEY, "OPENAI_VECTOR_STORE_ID": store_id}
+    # the saved ID wins, so this asks about vs_other_store, which is not ours and is refused
+    code, _ = command(["delete"], client, env, id_file=id_file, ask=lambda _: store_id)
+    assert code == 1 and read_saved_store_id(id_file) == "vs_other_store"
+    assert store_id in client.stores
 
 
 def test_importing_the_script_does_not_load_the_openai_library() -> None:

@@ -27,3 +27,21 @@ def app(clock: FakeClock) -> FastAPI:
 def client(app: FastAPI) -> TestClient:
     """A client for the mock API."""
     return TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def no_saved_store_id(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No test reads or writes the real file where ``sync`` saves the store's ID.
+
+    Each test starts as on a fresh clone (nothing saved), so a saved ID on the developer's own machine can
+    never change a result, and a test can never overwrite it.
+    """
+    from assistant import openai_store
+
+    monkeypatch.setattr(
+        openai_store,
+        "STORE_ID_FILE",
+        tmp_path_factory.mktemp("store_id") / ".env.vector-store",
+    )

@@ -1,6 +1,6 @@
 """Search the trainer's documents in OpenAI's hosted vector store, behind the Retriever interface.
 
-This is the second search backend (``RETRIEVAL_BACKEND=openai``). It returns exactly the same
+This is the main search backend (``RETRIEVAL_BACKEND=openai``). It returns exactly the same
 provider-neutral ``RetrievalResult`` as the local search, so the citation check, the release rule (D22)
 and the page keep working unchanged.
 
@@ -28,6 +28,19 @@ from contracts.releases import resolve_release
 
 DEFAULT_K = 4
 REQUIRED_LABELS = ("product", "release", "doc_id", "title", "section")
+EXPIRED_MESSAGE = (
+    "The document store has expired or was deleted. Run this one command to set it up again, "
+    "then restart the app: uv run python -m assistant.openai_store sync"
+)
+UNREACHABLE_MESSAGE = (
+    "The OpenAI vector store could not be searched right now. Check the internet connection and "
+    "the OpenAI key, then try again."
+)
+
+
+def _is_gone(error: Exception) -> bool:
+    """Whether OpenAI said the store does not exist (it expired or was deleted)."""
+    return type(error).__name__ == "NotFoundError"
 
 
 def _filter(product: str, release: str) -> dict[str, Any]:
@@ -79,6 +92,20 @@ class OpenAIRetriever:
         self._store_id = vector_store_id.strip()
         self._k = k
 
+    def check_store(self) -> None:
+        """Confirm the store is there and has not expired, so a problem shows when the app starts.
+
+        Raises ``RetrievalBackendError`` with a plain message. It reads one store (its own) and nothing else.
+        """
+        try:
+            store = self._client.vector_stores.retrieve(self._store_id)
+        except Exception as error:  # noqa: BLE001 - turned into a plain message below
+            raise RetrievalBackendError(
+                EXPIRED_MESSAGE if _is_gone(error) else UNREACHABLE_MESSAGE
+            ) from error
+        if getattr(store, "status", None) == "expired":
+            raise RetrievalBackendError(EXPIRED_MESSAGE)
+
     def retrieve(self, question: str, product: str, release: str) -> RetrievalResult:
         """Search this product and release only. Raises ``RetrievalBackendError`` if OpenAI fails."""
         if not question.strip():
@@ -95,8 +122,7 @@ class OpenAIRetriever:
             results = list(page.data)
         except Exception as error:  # noqa: BLE001 - turned into a plain message below
             raise RetrievalBackendError(
-                "The OpenAI vector store could not be searched. It may have expired or been deleted: "
-                "run `uv run python -m assistant.openai_store sync` again, or set RETRIEVAL_BACKEND=local."
+                EXPIRED_MESSAGE if _is_gone(error) else UNREACHABLE_MESSAGE
             ) from error
         if not results:
             return RetrievalResult("no_documentation_for_release", product, release, [])

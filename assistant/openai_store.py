@@ -1,4 +1,4 @@
-"""Set up, check and remove the project's OpenAI vector store (the optional ``openai`` search backend).
+"""Set up, check and remove the project's OpenAI vector store (the main document search).
 
     uv run python -m assistant.openai_store sync     # create the store (or replace its files) and upload the docs
     uv run python -m assistant.openai_store status   # show the store's name, files and size
@@ -6,10 +6,14 @@
 
 The OpenAI project is shared with colleagues, so this script is deliberately narrow:
 
-* It only ever acts on the store whose ID is in ``OPENAI_VECTOR_STORE_ID``, or on the one it has just
-  created. It never lists, changes or deletes any other vector store, and it never lists files.
+* It only ever acts on the one store whose ID it saved (in ``.env.vector-store``) or that is in
+  ``OPENAI_VECTOR_STORE_ID``, or on the one it has just created. It never lists, changes or deletes any
+  other vector store, and it never lists files.
+* ``sync`` saves the ID of the store it made in ``.env.vector-store`` (a private file that Git ignores), so
+  nobody has to copy an ID into ``.env``. The saved ID is used first, then ``OPENAI_VECTOR_STORE_ID``.
+* If the store has expired or been deleted, ``sync`` makes a new one and saves its ID.
 * Before it replaces files or deletes anything, it checks that the store has exactly the project's name
-  and carries this script's marker. A wrong ID in ``.env`` therefore cannot touch someone else's store.
+  and carries this script's marker. A wrong ID therefore cannot touch someone else's store.
 * It deletes a file only if the file's ID was recorded by this script (in the store's metadata) AND the
   file's name starts with ``gwia_rc_``. Any other file is left alone.
 * The API key is read from ``.env`` by the program, and is never printed or logged.
@@ -32,6 +36,10 @@ from dotenv import load_dotenv
 from data_pack.loaders import DocExcerpt, load_docs
 
 ROOT = Path(__file__).resolve().parents[1]
+# Where ``sync`` saves the ID of its store. It matches the ``.env.*`` rule in .gitignore, so it is never
+# committed, and the secrets guard skips it like any other private .env file. Tests point this elsewhere.
+STORE_ID_FILE = ROOT / ".env.vector-store"
+SYNC_COMMAND = "uv run python -m assistant.openai_store sync"
 STORE_NAME = "gw-integration-assistant (Kufri 2024.1 trainer docs) RC"
 FILE_PREFIX = "gwia_rc_"
 MARKER_KEY = "gwia_rc"  # in the store's metadata: this store was made by this script
@@ -52,6 +60,39 @@ class StoreError(RuntimeError):
 
 class NotOurStoreError(StoreError):
     """The vector store ID does not belong to the store this script created."""
+
+
+class StoreGoneError(StoreError):
+    """The store no longer exists: it expired (30 days without use) or somebody deleted it."""
+
+
+def read_saved_store_id(path: Path | None = None) -> str | None:
+    """The store ID that ``sync`` saved, or None if there is no file or it holds anything but an ID."""
+    try:
+        text = (path or STORE_ID_FILE).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return text if re.fullmatch(r"vs_[A-Za-z0-9_-]+", text) else None
+
+
+def save_store_id(store_id: str, path: Path | None = None) -> None:
+    """Remember the store's ID, so nobody has to copy it into .env."""
+    (path or STORE_ID_FILE).write_text(store_id.strip() + "\n", encoding="utf-8")
+
+
+def resolve_store_id(
+    environ: Mapping[str, str], path: Path | None = None
+) -> str | None:
+    """The store to use: the one ``sync`` saved, else ``OPENAI_VECTOR_STORE_ID``, else None.
+
+    The saved one comes first, so after ``sync`` replaces an expired store, an old ID left in .env
+    cannot send the app back to the dead one.
+    """
+    return (
+        read_saved_store_id(path)
+        or (environ.get("OPENAI_VECTOR_STORE_ID") or "").strip()
+        or None
+    )
 
 
 @dataclass(frozen=True)
@@ -122,15 +163,20 @@ def _fetch_our_store(client: Any, store_id: str) -> Any:
     try:
         store = client.vector_stores.retrieve(store_id)
     except Exception as error:  # noqa: BLE001 - the raw text is never shown
+        if type(error).__name__ == "NotFoundError":
+            raise StoreGoneError(
+                "The vector store no longer exists (it expired or was deleted)."
+            ) from error
         raise StoreError(
-            "The vector store in OPENAI_VECTOR_STORE_ID could not be read. Check the ID, "
-            "or run sync without it to create a new store."
+            "The vector store could not be read. Check the connection and the key, then try again."
         ) from error
     if store.name != STORE_NAME or (store.metadata or {}).get(MARKER_KEY) != "1":
         raise NotOurStoreError(
-            "The vector store in OPENAI_VECTOR_STORE_ID is not the one this script created, "
+            "The vector store with this ID is not the one this script created, "
             "so nothing was changed."
         )
+    if getattr(store, "status", None) == "expired":
+        raise StoreGoneError("The vector store has expired.")
     return store
 
 
@@ -170,18 +216,24 @@ def sync(
 ) -> str:
     """Create the store (or reuse the one in ``store_id``) and replace its files with the current docs."""
     files = section_files(docs)
+    store = None
+    if store_id is not None:
+        try:
+            store = _fetch_our_store(client, store_id)
+        except StoreGoneError:
+            out(
+                "The saved vector store has expired or was deleted, so a NEW one will be created."
+            )
+            store_id = None
     created = store_id is None
     if store_id is None:
-        out(
-            "No OPENAI_VECTOR_STORE_ID is set, so a NEW vector store will be created. "
-            "If you already made one, set its ID in .env first so this does not make a duplicate."
-        )
+        if store is None:
+            out("No saved vector store was found, so a NEW one will be created.")
         store = client.vector_stores.create(
             name=STORE_NAME, expires_after=EXPIRES_AFTER, metadata=encode_ids([])
         )
         store_id, old_ids = store.id, []
     else:
-        store = _fetch_our_store(client, store_id)
         old_ids = decode_ids(store.metadata)
     uploaded: list[str] = []
     try:
@@ -223,9 +275,6 @@ def sync(
     )  # includes any file left alone because it was not ours
     if created:
         out(f"Created the vector store and uploaded {len(uploaded)} files.")
-        out("Put this line in your .env file:")
-        out(f"OPENAI_VECTOR_STORE_ID={store_id}")
-        out("Then set RETRIEVAL_BACKEND=openai in .env to use it.")
     else:
         out(
             f"Reused the vector store {store_id}: uploaded {len(uploaded)} files, removed {removed} old ones."
@@ -238,7 +287,7 @@ def status(
 ) -> None:
     """Show the store's name, file count and size."""
     if not store_id:
-        raise StoreError("OPENAI_VECTOR_STORE_ID is not set in .env.")
+        raise StoreError(f"No vector store is set up yet. Run: {SYNC_COMMAND}")
     store = _fetch_our_store(client, store_id)
     counts = getattr(store, "file_counts", None)
     out(f"Name:   {store.name}")
@@ -256,9 +305,7 @@ def delete(
 ) -> None:
     """Remove the store and the files this script uploaded to it, after the ID is typed to confirm."""
     if not store_id:
-        raise StoreError(
-            "OPENAI_VECTOR_STORE_ID is not set in .env, so there is nothing to delete."
-        )
+        raise StoreError("No vector store is set up, so there is nothing to delete.")
     store = _fetch_our_store(client, store_id)
     typed = ask(
         f"This removes the vector store and the files this script uploaded to it.\n"
@@ -302,23 +349,36 @@ def main(
     ask: Callable[[str], str] = input,
     out: Callable[[str], None] = print,
     docs: Sequence[DocExcerpt] | None = None,
+    id_file: Path | None = None,
 ) -> int:
-    """Run one command. The client, settings and prompt can be supplied, which is how tests avoid OpenAI."""
+    """Run one command. The client, settings and prompt can be supplied, which is how tests avoid OpenAI.
+
+    ``id_file`` is where the store's ID is saved; by default it is ``STORE_ID_FILE``.
+    """
     args = build_parser().parse_args(argv)
     if environ is None:  # the real run: the program reads its own .env
         import os
 
         load_dotenv(ROOT / ".env")
         environ = os.environ
-    store_id = environ.get("OPENAI_VECTOR_STORE_ID", "").strip() or None
+    store_id = resolve_store_id(environ, id_file)
     try:
         client = client_factory(environ)
         if args.command == "sync":
-            sync(client, store_id, docs if docs is not None else load_docs(), out)
+            new_id = sync(
+                client, store_id, docs if docs is not None else load_docs(), out
+            )
+            save_store_id(new_id, id_file)
+            out(
+                "The store's ID is saved, so there is nothing to put in .env. Start the app."
+            )
         elif args.command == "status":
             status(client, store_id, out)
         else:
             delete(client, store_id, ask, out)
+            saved = read_saved_store_id(id_file)
+            if saved is not None and saved == store_id:
+                (id_file or STORE_ID_FILE).unlink(missing_ok=True)
     except StoreError as error:
         print(str(error), file=sys.stderr)
         return 1

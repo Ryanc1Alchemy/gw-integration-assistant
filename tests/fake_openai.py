@@ -166,7 +166,7 @@ class _VectorStores:
             expires_after=store.expires_after,
             file_counts=SimpleNamespace(total=total, completed=total),
             usage_bytes=sum(len(t.encode()) for t in store.contents.values()),
-            status="completed",
+            status=getattr(store, "status", "completed"),  # a test can set "expired"
         )
 
 

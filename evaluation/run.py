@@ -2,7 +2,7 @@
 
     uv run python -m evaluation.run              # every case, with the real OpenAI model
     uv run python -m evaluation.run --no-ai      # only the cases that need no model (free)
-    uv run python -m evaluation.run --backend openai   # search the OpenAI vector store (default: local)
+    uv run python -m evaluation.run --backend local    # search on this computer (default: openai)
     uv run python -m evaluation.run --case G07   # one case (repeat --case for several)
     uv run python -m evaluation.run --verbose    # also say what each passing case confirmed
     uv run python -m evaluation.run --debug      # also show the MCP library's tool-error log lines
@@ -179,7 +179,7 @@ def exit_code(outcomes: Sequence[Outcome]) -> int:
 # ---- the command ------------------------------------------------------------------------------
 
 
-def real_setup(backend: str = "local") -> tuple[ModelFactory, Retriever]:
+def real_setup(backend: str = "openai") -> tuple[ModelFactory, Retriever]:
     """The real model and the real document search. Raises a plain error if a setting is missing."""
     # Imported here so that importing this module (and its tests) stays fast.
     import os
@@ -210,8 +210,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--backend",
         choices=["local", "openai"],
-        default="local",
-        help="which document search to use (default: local)",
+        default="openai",
+        help="which document search to use (default: openai)",
     )
     parser.add_argument(
         "--verbose", action="store_true", help="say what each passing case confirmed"

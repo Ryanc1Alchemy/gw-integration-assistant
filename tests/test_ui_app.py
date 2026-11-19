@@ -322,9 +322,11 @@ def test_approving_creates_once_and_shows_the_created_activity(launch) -> None:
 def test_approve_again_shows_the_plain_duplicate_message_and_stays_available(
     launch,
 ) -> None:
+    from mock_api.activities import DUPLICATE_MESSAGE
+
     duplicate = CreationResult(
-        "duplicate", message="This activity has already been created."
-    )
+        "duplicate", message=DUPLICATE_MESSAGE
+    )  # the API's real wording
     creator = FakeCreator(
         CreationResult("created", {"activityId": "ACT-1", "claimId": "CLM-2024-001"}),
         duplicate,
@@ -334,7 +336,10 @@ def test_approve_again_shows_the_plain_duplicate_message_and_stays_available(
     say(app, REQUEST)
     buttons(app, "Approve")[0].click().run()
     buttons(app, "Approve again")[0].click().run()
-    assert any("No second activity was made" in i.value for i in app.info)
+    assert any("Nothing new was created" in i.value for i in app.info)
+    assert (
+        page_text(app).count("no second activity was made") == 1
+    )  # said once, not twice
     assert "This activity has already been created." in page_text(app)
     assert len(buttons(app, "Approve again")) == 1  # still there for another try
     buttons(app, "Approve again")[0].click().run()

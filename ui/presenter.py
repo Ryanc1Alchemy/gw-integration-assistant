@@ -171,6 +171,10 @@ def quick_starts(today: date) -> list[tuple[str, str]]:
 def friendly_error(error: BaseException) -> str:
     """A plain message for any failure. It never includes the raw error, which could hold a key."""
     name = type(error).__name__.lower()
+    if "retrievalbackenderror" in name and str(error).strip():
+        return str(
+            error
+        )  # the search wrote this message itself, in plain English, with no raw text
     if "searchunavailable" in name or "retrievalbackenderror" in name:
         return SEARCH_UNAVAILABLE
     if isinstance(error, TimeoutError) or "timeout" in name:
