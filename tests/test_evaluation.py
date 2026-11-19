@@ -305,7 +305,7 @@ def test_verbose_says_what_each_passing_case_confirmed(
 def test_a_missing_key_gives_a_plain_message_and_exit_code_two(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def no_key() -> Any:
+    def no_key(backend: str = "local") -> Any:
         raise RuntimeError("Set OPENAI_API_KEY in .env (see .env.example).")
 
     monkeypatch.setattr(run, "real_setup", no_key)
@@ -320,7 +320,7 @@ def test_a_missing_key_gives_a_plain_message_and_exit_code_two(
 def test_runs_that_need_no_model_never_ask_for_the_real_one(
     argv: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def forbidden() -> Any:
+    def forbidden(backend: str = "local") -> Any:
         raise AssertionError("the real model was requested")
 
     monkeypatch.setattr(run, "real_setup", forbidden)
@@ -331,7 +331,9 @@ def test_runs_that_need_no_model_never_ask_for_the_real_one(
 def test_the_real_model_is_announced_with_a_call_estimate_only_for_a_live_run(
     monkeypatch: pytest.MonkeyPatch, retriever: LocalRetriever
 ) -> None:
-    monkeypatch.setattr(run, "real_setup", lambda: (make_models(retriever), retriever))
+    monkeypatch.setattr(
+        run, "real_setup", lambda backend="local": (make_models(retriever), retriever)
+    )
     lines: list[str] = []
     run.main(["--case", "G07"], out=lines.append)
     assert (

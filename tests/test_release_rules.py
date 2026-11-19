@@ -30,9 +30,13 @@ def test_priority_on_the_release_that_predates_it_is_a_warning_not_an_error() ->
     assert errors == []
     assert codes(warnings) == ["PRIORITY_IGNORED"]
     assert warnings[0].field == "priority"
-    assert "Kufri 2023.1" in warnings[0].message
-    assert "Kufri 2023.2" in warnings[0].message
-    assert "ignore" in warnings[0].message
+    assert warnings[0].message == (
+        "Priority isn't available in Kufri 2023.1, so it will be ignored and the default used."
+    )
+    assert (
+        "Kufri 2023.2" not in warnings[0].message
+    )  # never names another release (D22)
+    assert "introduced" not in warnings[0].message
 
 
 @pytest.mark.parametrize("release", ["Kufri 2024.1", "Kufri 2023.2"])
@@ -58,7 +62,14 @@ def test_document_request_on_a_release_before_2022_1_is_an_error() -> None:
     )
     assert codes(errors) == ["ACTIVITY_TYPE_NOT_SUPPORTED"]
     assert errors[0].field == "activityType"
-    assert "Kufri 2022.1" in errors[0].message
+    assert errors[0].message == (
+        "The document_request activity type isn't available in Kufri 2021.2, "
+        "so the server would reject it."
+    )
+    assert (
+        "Kufri 2022.1" not in errors[0].message
+        and "introduced" not in errors[0].message
+    )
     assert warnings == []
 
 

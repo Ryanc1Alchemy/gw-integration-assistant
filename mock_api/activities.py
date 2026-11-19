@@ -13,7 +13,7 @@ ACTIVITY_STATUSES: list[str] = component_schema("Activity")["properties"]["statu
 ]
 DUPLICATE_MESSAGE = (
     "This activity has already been created. Your approval was used once, so no second "
-    "activity was made. Check the claim's activity list."
+    "activity was made."
 )
 
 

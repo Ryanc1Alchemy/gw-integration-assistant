@@ -32,6 +32,12 @@ from langgraph.types import Command
 
 from assistant.activity_creator import ActivityCreator
 from assistant.graph import approve_again
+from assistant.retrieval_backend import (
+    BackendSettingsError,
+    check_backend_settings,
+    make_retriever,
+    read_backend,
+)
 from assistant.retriever import RetrievalResult, Retriever
 from data_pack.loaders import load_docs
 from mcp_server.approval import secret_from_env
@@ -137,6 +143,9 @@ class Services:
     runner: LoopRunner
     indexed: Mapping[str, list[str]] = field(default_factory=dict)
     search: LazyRetriever | None = None
+    backend: str = (
+        "local"  # which search answers documentation questions: local or openai
+    )
 
     def status(self) -> Status:
         """Whether the search model has finished loading (always ready when there is nothing to load)."""
@@ -299,8 +308,16 @@ def build_services(
         secret = secret_from_env(environ)
     except RuntimeError as error:
         raise SetupError(str(error)) from error
+    try:
+        backend = read_backend(environ)
+        check_backend_settings(backend, environ)
+    except BackendSettingsError as error:
+        raise SetupError(error.message) from error
     check_mock_api(environ.get("MOCK_API_URL") or DEFAULT_API_URL)
-    search = start_loading(load)
+    loader = load
+    if backend == "openai" and load is load_search:
+        loader = lambda: make_retriever("openai", environ)  # noqa: E731 - connects, no local model to load
+    search = start_loading(loader)
     runner = LoopRunner()
     client = Client(
         StdioTransport(
@@ -319,4 +336,4 @@ def build_services(
         McpActivityChecker(client),
         creator,
     )
-    return Services(graph, creator, runner, indexed_from_documents(), search)
+    return Services(graph, creator, runner, indexed_from_documents(), search, backend)

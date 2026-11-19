@@ -424,13 +424,16 @@ def test_the_caption_lists_the_fields_a_release_lacks_and_is_empty_when_it_has_a
     assert unavailable_caption("Activity", "Kufri 2023.2") is None
     assert (
         unavailable_caption("Claim", "Kufri 2023.2")
-        == "Not available in Kufri 2023.2: Reopen reason"
+        == "This release doesn't include this claim field, so it isn't shown: Reopen reason"
     )
     assert (
         unavailable_caption("Claim", "Kufri 2023.1")
-        == "Not available in Kufri 2023.1: Total incurred loss, Reopen reason"
+        == "This release doesn't include these claim fields, so they aren't shown: "
+        "Total incurred loss, Reopen reason"
     )
     assert (
         unavailable_caption("Activity", "Kufri 2023.1")
-        == "Not available in Kufri 2023.1: Priority"
+        == "This release doesn't include this activity field, so it isn't used: Priority"
     )
+    for release in ("Kufri 2023.1", "Kufri 2023.2"):  # never names a release at all
+        assert "Kufri" not in (unavailable_caption("Claim", release) or "")

@@ -259,6 +259,7 @@ async def test_an_answer_that_does_not_clearly_say_created_is_never_reported_as_
         CLAIM, RELEASE, DRAFT, new_idempotency_key()
     )
     assert result.status == "failed" and "couldn't confirm" in result.message
+    assert "activity list" not in result.message  # the app has no such screen
 
 
 async def test_a_dropped_connection_is_reported_as_unconfirmed_not_raised() -> None:

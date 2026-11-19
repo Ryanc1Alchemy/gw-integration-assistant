@@ -171,7 +171,7 @@ def quick_starts(today: date) -> list[tuple[str, str]]:
 def friendly_error(error: BaseException) -> str:
     """A plain message for any failure. It never includes the raw error, which could hold a key."""
     name = type(error).__name__.lower()
-    if "searchunavailable" in name:
+    if "searchunavailable" in name or "retrievalbackenderror" in name:
         return SEARCH_UNAVAILABLE
     if isinstance(error, TimeoutError) or "timeout" in name:
         return SLOW_ERROR
@@ -244,7 +244,18 @@ def unavailable_caption(record_type: str, release: str) -> str | None:
         re.sub(r"(?<!^)(?=[A-Z])", " ", field).capitalize()
         for field in unavailable_fields(record_type, release)
     ]
-    return f"Not available in {release}: {', '.join(names)}" if names else None
+    if not names:
+        return None
+    many = len(names) > 1
+    noun = record_type.lower()  # "claim" or "activity"
+    outcome = "aren't shown" if noun == "claim" else "aren't used"
+    if not many:
+        outcome = outcome.replace("aren't", "isn't")
+    return (
+        f"This release doesn't include {'these' if many else 'this'} {noun} "
+        f"field{'s' if many else ''}, so {'they' if many else 'it'} {outcome}: "
+        f"{', '.join(names)}"
+    )
 
 
 NO_BREAK_SPACE = " "

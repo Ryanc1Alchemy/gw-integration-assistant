@@ -63,7 +63,7 @@ def test_a_release_with_no_documents_says_so_and_exits_one_without_asking_the_mo
     code, output, drafter = run([QUESTION, "--release", "Kufri 2023.2"], store, GOOD)
     assert code == 1
     assert (
-        "Kufri 2023.2 has no documentation available, so I can't answer this for that release."
+        "There's no documentation for Kufri 2023.2, so I can't answer this. I won't use another release's documentation, because it may not apply to Kufri 2023.2."
         in output
     )
     assert "Sources" not in output
