@@ -1,7 +1,6 @@
-"""Tests for choosing the search backend: the OpenAI vector store (the default) or the local search.
+"""Tests for setting up the document search: the OpenAI vector store, the only document search.
 
-Everything uses fakes. The local search is built with the fake embedder, and OpenAI is a fake client, so
-nothing here calls OpenAI, loads the real search model or reads a key.
+Everything uses fakes: OpenAI is a fake client, so nothing here calls OpenAI or reads a key.
 """
 
 import sys
@@ -11,18 +10,14 @@ from typing import Any
 import pytest
 
 from assistant import openai_store
-from assistant import retrieval_backend as backend
 from assistant.openai_retriever import EXPIRED_MESSAGE, OpenAIRetriever
-from assistant.retrieval import LocalRetriever
 from assistant.retrieval_backend import (
     BackendSettingsError,
     check_backend_settings,
     make_retriever,
-    read_backend,
 )
 from assistant.retriever import RetrievalBackendError
 from evaluation import run
-from tests.fake_embeddings import FakeEmbeddings
 from tests.fake_openai import FakeOpenAI
 from tests.test_agent_routing import FakeChatModel
 from tests.test_ui_runtime import FULL_ENVIRON, Searcher, loaded
@@ -30,46 +25,51 @@ from ui import runtime
 from ui.presenter import SEARCH_UNAVAILABLE, friendly_error
 
 KEY = FULL_ENVIRON["OPENAI_API_KEY"]
+NO_STORE_ENVIRON = {
+    k: v for k, v in FULL_ENVIRON.items() if k != "OPENAI_VECTOR_STORE_ID"
+}
 STORE = "vs_test_store_123"
 OPENAI_ENV = {"OPENAI_API_KEY": KEY, "OPENAI_VECTOR_STORE_ID": STORE}
 
 
-# ---- reading the setting ----------------------------------------------------------------------
+# ---- there is one search, and an old RETRIEVAL_BACKEND setting changes nothing -------------------
 
 
-def test_openai_is_the_default() -> None:
-    assert read_backend({}) == "openai"
-    assert read_backend({"RETRIEVAL_BACKEND": ""}) == "openai"
-    assert read_backend({"RETRIEVAL_BACKEND": "   "}) == "openai"
+@pytest.mark.parametrize("value", ["local", "chroma", "", "openai"])
+def test_an_old_retrieval_backend_setting_is_ignored(value: str) -> None:
+    """A .env written when there was a choice still works: the document search is always OpenAI."""
+    environ = OPENAI_ENV | {"RETRIEVAL_BACKEND": value}
+    check_backend_settings(environ)  # no error
+    retriever = make_retriever(environ, lambda e: FakeOpenAI())
+    assert isinstance(retriever, OpenAIRetriever)
 
 
-@pytest.mark.parametrize("value", ["local", "LOCAL", " local "])
-def test_local_can_still_be_chosen(value: str) -> None:
-    assert read_backend({"RETRIEVAL_BACKEND": value}) == "local"
+def test_the_local_search_code_is_gone() -> None:
+    import importlib
+
+    for name in (
+        "assistant.embeddings",
+        "assistant.rag",
+        "assistant.retrieval",
+        "assistant.ask",
+    ):
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module(name)
 
 
-@pytest.mark.parametrize("value", ["openai", "OpenAI", " openai ", "OPENAI"])
-def test_openai_can_be_chosen_in_any_case(value: str) -> None:
-    assert read_backend({"RETRIEVAL_BACKEND": value}) == "openai"
-
-
-@pytest.mark.parametrize("value", ["chroma", "bedrock", "locl", "true"])
-def test_any_other_value_is_refused_with_a_plain_message(value: str) -> None:
-    with pytest.raises(BackendSettingsError) as raised:
-        read_backend({"RETRIEVAL_BACKEND": value})
-    assert "local or openai" in raised.value.message and ".env" in raised.value.message
+def test_the_retrieval_setting_is_not_in_the_example_env_file() -> None:
+    example = (Path(__file__).resolve().parents[1] / ".env.example").read_text(
+        encoding="utf-8"
+    )
+    assert "RETRIEVAL_BACKEND" not in example
 
 
 # ---- missing settings: one plain message, never a silent fallback -------------------------------
 
 
-def test_the_local_backend_needs_no_openai_settings() -> None:
-    check_backend_settings("local", {})  # no error
-
-
 def test_openai_without_a_store_says_it_is_not_set_up_and_gives_one_command() -> None:
     with pytest.raises(BackendSettingsError) as raised:
-        check_backend_settings("openai", {"OPENAI_API_KEY": KEY})
+        check_backend_settings({"OPENAI_API_KEY": KEY})
     message = raised.value.message
     assert "isn't set up yet" in message and "start the app again" in message
     assert message.endswith("uv run python -m assistant.openai_store sync")
@@ -81,11 +81,9 @@ def test_a_saved_store_id_is_enough_so_nothing_needs_copying_into_env(
 ) -> None:
     saved = tmp_path / "saved-id"
     openai_store.save_store_id(STORE, saved)
-    check_backend_settings("openai", {"OPENAI_API_KEY": KEY}, saved)  # no error
+    check_backend_settings({"OPENAI_API_KEY": KEY}, saved)  # no error
     client = FakeOpenAI()
-    retriever = make_retriever(
-        "openai", {"OPENAI_API_KEY": KEY}, lambda e: client, saved
-    )
+    retriever = make_retriever({"OPENAI_API_KEY": KEY}, lambda e: client, saved)
     assert isinstance(retriever, OpenAIRetriever) and retriever._store_id == STORE
 
 
@@ -95,7 +93,6 @@ def test_the_saved_store_id_wins_over_an_old_one_in_the_settings(
     saved = tmp_path / "saved-id"
     openai_store.save_store_id("vs_new_one", saved)
     retriever = make_retriever(
-        "openai",
         OPENAI_ENV | {"OPENAI_VECTOR_STORE_ID": "vs_old_dead"},
         lambda e: FakeOpenAI(),
         saved,
@@ -105,33 +102,30 @@ def test_the_saved_store_id_wins_over_an_old_one_in_the_settings(
 
 def test_openai_without_a_key_names_the_key() -> None:
     with pytest.raises(BackendSettingsError) as raised:
-        check_backend_settings("openai", {"OPENAI_VECTOR_STORE_ID": STORE})
+        check_backend_settings({"OPENAI_VECTOR_STORE_ID": STORE})
     assert "OPENAI_API_KEY" in raised.value.message
 
 
 def test_openai_with_both_missing_names_the_key_first_and_gives_one_message() -> None:
     with pytest.raises(BackendSettingsError) as raised:
-        check_backend_settings("openai", {"OPENAI_API_KEY": "  "})
+        check_backend_settings({"OPENAI_API_KEY": "  "})
     message = raised.value.message
     assert message.startswith("Document search needs OPENAI_API_KEY")
-    assert "RETRIEVAL_BACKEND=local" in message
+    assert "RETRIEVAL_BACKEND" not in message
 
 
 def test_the_message_never_contains_a_setting_value() -> None:
     with pytest.raises(BackendSettingsError) as raised:
-        check_backend_settings("openai", {"OPENAI_API_KEY": KEY})
+        check_backend_settings({"OPENAI_API_KEY": KEY})
     assert KEY not in raised.value.message
 
 
 # ---- building the retriever -------------------------------------------------------------------
 
 
-def test_the_openai_backend_builds_an_openai_retriever_for_the_store_in_the_settings() -> (
-    None
-):
+def test_the_search_builds_an_openai_retriever_for_the_store_in_the_settings() -> None:
     client = FakeOpenAI()
     retriever = make_retriever(
-        "openai",
         OPENAI_ENV | {"OPENAI_VECTOR_STORE_ID": f" {STORE} "},
         lambda env: client,
     )
@@ -139,27 +133,14 @@ def test_the_openai_backend_builds_an_openai_retriever_for_the_store_in_the_sett
     assert retriever._client is client
 
 
-def test_the_openai_backend_refuses_without_its_settings_and_builds_no_client() -> None:
+def test_the_search_refuses_without_its_settings_and_builds_no_client() -> None:
     built: list[Any] = []
     with pytest.raises(BackendSettingsError):
-        make_retriever("openai", {"OPENAI_API_KEY": KEY}, lambda env: built.append(env))
+        make_retriever({"OPENAI_API_KEY": KEY}, lambda env: built.append(env))
     assert built == []
 
 
-def test_the_local_backend_builds_the_local_retriever_and_never_touches_openai(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import assistant.embeddings
-
-    monkeypatch.setattr(
-        assistant.embeddings, "get_embeddings", lambda: FakeEmbeddings()
-    )
-    built: list[Any] = []
-    retriever = make_retriever("local", {}, lambda env: built.append(env))
-    assert isinstance(retriever, LocalRetriever) and built == []
-
-
-def test_importing_the_switch_does_not_load_the_openai_library_or_the_search_model() -> (
+def test_importing_the_setup_does_not_load_the_openai_library_or_the_old_search_model() -> (
     None
 ):
     import subprocess
@@ -210,67 +191,27 @@ class CheckedSearcher(Searcher):
         CheckedSearcher.checked += 1
 
 
-def test_start_up_defaults_to_the_openai_search(
+def test_start_up_uses_the_openai_search_and_checks_the_store(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(runtime, "make_retriever", lambda name, env: CheckedSearcher())
-    environ = {k: v for k, v in FULL_ENVIRON.items() if k != "RETRIEVAL_BACKEND"}
-    services, seen = build(monkeypatch, environ | {"OPENAI_VECTOR_STORE_ID": STORE})
-    assert services.backend == "openai" and seen["load"] is not runtime.load_search
-
-
-def test_start_up_never_loads_the_local_search_model_for_openai(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import assistant.embeddings
-
-    def boom(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("the local search model must not be loaded")
-
-    monkeypatch.setattr(assistant.embeddings, "get_embeddings", boom)
-    monkeypatch.setattr(runtime, "make_retriever", lambda name, env: CheckedSearcher())
-    environ = {k: v for k, v in FULL_ENVIRON.items() if k != "RETRIEVAL_BACKEND"}
-    _, seen = build(monkeypatch, environ | {"OPENAI_VECTOR_STORE_ID": STORE})
-    assert (
-        seen["load"]() is not None
-    )  # connecting and checking the store loads no local model
-
-
-def test_start_up_uses_the_local_search_when_chosen(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    services, seen = build(monkeypatch, FULL_ENVIRON | {"RETRIEVAL_BACKEND": "local"})
-    assert services.backend == "local" and seen["load"] is runtime.load_search
-
-
-def test_start_up_uses_the_openai_search_when_chosen(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    made: list[tuple[str, Any]] = []
+    made: list[Any] = []
     CheckedSearcher.checked = 0
     monkeypatch.setattr(
         runtime,
         "make_retriever",
-        lambda name, env: (made.append((name, env)), CheckedSearcher())[1],
+        lambda env: (made.append(env), CheckedSearcher())[1],
     )
-    environ = FULL_ENVIRON | {
-        "RETRIEVAL_BACKEND": "openai",
-        "OPENAI_VECTOR_STORE_ID": STORE,
-    }
-    services, seen = build(monkeypatch, environ)
-    assert services.backend == "openai"
-    assert seen["load"]() is not None and made == [("openai", environ)]
+    environ = FULL_ENVIRON | {"OPENAI_VECTOR_STORE_ID": STORE}
+    _, seen = build(monkeypatch, environ)
+    assert seen["load"]() is not None and made == [environ]
     assert CheckedSearcher.checked == 1  # the store was checked when the app started
 
 
-def test_an_injected_loader_is_still_respected_whatever_the_backend(
+def test_an_injected_loader_is_still_respected(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     mine = lambda: Searcher()  # noqa: E731
-    environ = FULL_ENVIRON | {
-        "RETRIEVAL_BACKEND": "openai",
-        "OPENAI_VECTOR_STORE_ID": STORE,
-    }
+    environ = FULL_ENVIRON | {"OPENAI_VECTOR_STORE_ID": STORE}
     _, seen = build(monkeypatch, environ, load=mine)
     assert seen["load"] is mine
 
@@ -281,18 +222,10 @@ def test_start_up_stops_with_the_plain_message_when_openai_settings_are_missing(
     started: list[Any] = []
     monkeypatch.setattr(runtime, "start_loading", lambda load: started.append(load))
     with pytest.raises(runtime.SetupError) as raised:
-        runtime.build_services(FULL_ENVIRON | {"RETRIEVAL_BACKEND": "openai"})
+        runtime.build_services(NO_STORE_ENVIRON)
     message = raised.value.message
     assert "isn't set up yet" in message and "assistant.openai_store sync" in message
-    assert started == []  # nothing fell back to the local search
-
-
-def test_start_up_refuses_an_unknown_backend_with_a_plain_message(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with pytest.raises(runtime.SetupError) as raised:
-        runtime.build_services(FULL_ENVIRON | {"RETRIEVAL_BACKEND": "chroma"})
-    assert "local or openai" in raised.value.message
+    assert started == []  # nothing started, and nothing else answers instead
 
 
 def test_an_openai_search_failure_shows_its_own_plain_message() -> None:
@@ -316,7 +249,7 @@ def test_an_expired_store_found_at_start_up_is_shown_in_plain_words(
     store_id = openai_store.sync(client, None, openai_store.load_docs(), lambda _: None)
     client.stores[store_id].status = "expired"  # type: ignore[attr-defined]
     monkeypatch.setattr(
-        runtime, "make_retriever", lambda name, env: OpenAIRetriever(client, store_id)
+        runtime, "make_retriever", lambda env: OpenAIRetriever(client, store_id)
     )
     with pytest.raises(RetrievalBackendError) as raised:
         runtime.connected_openai_search({})
@@ -325,7 +258,7 @@ def test_an_expired_store_found_at_start_up_is_shown_in_plain_words(
 
 def test_the_page_status_says_the_store_expired_not_that_a_model_failed() -> None:
     search = failed_with(RetrievalBackendError(EXPIRED_MESSAGE))
-    services = runtime.Services(None, None, None, search=search, backend="openai")  # type: ignore[arg-type]
+    services = runtime.Services(None, None, None, search=search)  # type: ignore[arg-type]
     status = services.status()
     assert status.ready is False and status.error == EXPIRED_MESSAGE
 
@@ -348,41 +281,17 @@ def test_a_documentation_question_after_a_failed_start_up_gets_the_plain_message
 # ---- the golden-set runner --------------------------------------------------------------------
 
 
-def test_the_runner_passes_the_chosen_backend_on(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    asked: list[str] = []
-
-    def fake_setup(backend: str = "openai") -> Any:
-        asked.append(backend)
-        raise RuntimeError("stop here")
-
-    monkeypatch.setattr(run, "real_setup", fake_setup)
-    for argv in (
-        ["--case", "G07"],
-        ["--case", "G07", "--backend", "openai"],
-        ["--case", "G07", "--backend", "local"],
-    ):
-        run.main(argv, out=lambda _: None)
-    assert asked == ["openai", "openai", "local"]  # openai is the default
-
-
-def test_the_runner_refuses_an_unknown_backend() -> None:
-    with pytest.raises(SystemExit):
-        run.main(["--backend", "chroma"], out=lambda _: None)
-
-
 def test_the_runner_says_which_search_a_live_run_used(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
         run,
         "real_setup",
-        lambda backend="openai": (lambda case: FakeChatModel(), Searcher()),
+        lambda: (lambda case: FakeChatModel(), Searcher()),
     )
     monkeypatch.setattr(run, "run_cases", lambda *a, **k: [])
     lines: list[str] = []
-    run.main(["--case", "G07", "--backend", "openai"], out=lines.append)
+    run.main(["--case", "G07"], out=lines.append)
     assert "Search: openai." in lines[0]
 
 
@@ -403,14 +312,9 @@ def test_a_missing_openai_setting_stops_the_runner_with_the_plain_message(
     )
 
 
-def test_the_module_exposes_the_two_backends_and_the_default() -> None:
-    assert (
-        backend.BACKENDS == ("local", "openai") and backend.DEFAULT_BACKEND == "openai"
-    )
-
-
-def test_the_runner_defaults_to_the_openai_search() -> None:
-    assert run.build_parser().parse_args([]).backend == "openai"
+def test_the_runner_has_no_backend_choice_any_more() -> None:
+    with pytest.raises(SystemExit):
+        run.main(["--backend", "local"], out=lambda _: None)
     import inspect
 
-    assert inspect.signature(run.real_setup).parameters["backend"].default == "openai"
+    assert not inspect.signature(run.real_setup).parameters

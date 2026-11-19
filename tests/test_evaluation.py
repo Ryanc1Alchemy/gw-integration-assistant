@@ -17,13 +17,12 @@ from langchain_core.language_models import BaseChatModel
 
 from assistant.answers import AnswerDraft
 from assistant.claims import Narrative
-from assistant.rag import build_index
-from assistant.retrieval import LocalRetriever
+from assistant.openai_retriever import OpenAIRetriever
 from evaluation import checks, run
 from evaluation.cases import Case, load_cases
 from evaluation.checks import Result
 from evaluation.world import PRODUCT
-from tests.fake_embeddings import FakeEmbeddings
+from tests.fake_search import offline_retriever
 from tests.test_activity_draft import make_draft
 from tests.test_agent_routing import FakeChatModel, label
 from tests.test_claim_summary import GOOD
@@ -34,11 +33,11 @@ BY_ID = {case.id: case for case in CASES}
 
 
 @pytest.fixture(scope="module")
-def retriever() -> LocalRetriever:
-    return LocalRetriever(build_index(FakeEmbeddings()))
+def retriever() -> OpenAIRetriever:
+    return offline_retriever()
 
 
-def scripted(retriever: LocalRetriever, case: Case) -> BaseChatModel:
+def scripted(retriever: OpenAIRetriever, case: Case) -> BaseChatModel:
     """A fake model that behaves well for this case: right route, and the answer the case expects."""
     claim_id = case.input.get("claim_id")
     if "question" in case.input:
@@ -81,11 +80,11 @@ def scripted(retriever: LocalRetriever, case: Case) -> BaseChatModel:
     return FakeChatModel(label("claim_summary", claim_id))
 
 
-def make_models(retriever: LocalRetriever):
+def make_models(retriever: OpenAIRetriever):
     return lambda case: scripted(retriever, case)
 
 
-def outcome_for(case: Case, retriever: LocalRetriever, make=None) -> run.Outcome:
+def outcome_for(case: Case, retriever: OpenAIRetriever, make=None) -> run.Outcome:
     make = make or make_models(retriever)
     return run.run_cases([case], make, retriever)[0]
 
@@ -105,7 +104,7 @@ def test_a_case_file_with_a_missing_field_is_refused(tmp_path: Path) -> None:
         load_cases(path)
 
 
-def test_every_case_passes_when_the_app_behaves(retriever: LocalRetriever) -> None:
+def test_every_case_passes_when_the_app_behaves(retriever: OpenAIRetriever) -> None:
     outcomes = run.run_cases(CASES, make_models(retriever), retriever)
     bad = [(o.case.id, o.status, o.reason) for o in outcomes if o.status != "PASS"]
     assert bad == []
@@ -119,7 +118,7 @@ def test_without_a_model_only_the_cases_that_need_none_run() -> None:
     assert {o.status for o in outcomes if o.case.id not in ran} == {"SKIPPED"}
 
 
-def test_each_case_gets_its_own_fresh_world(retriever: LocalRetriever) -> None:
+def test_each_case_gets_its_own_fresh_world(retriever: OpenAIRetriever) -> None:
     """G12 creates an activity on CLM-2024-001; G13 right after it must still see none written."""
     first, second = (outcome_for(BY_ID[i], retriever) for i in ("G12", "G13"))
     assert (first.status, second.status) == ("PASS", "PASS")
@@ -153,7 +152,7 @@ WRONG = {
 
 @pytest.mark.parametrize("case_id", sorted(WRONG))
 def test_a_case_fails_when_what_it_expects_is_not_what_happens(
-    case_id: str, retriever: LocalRetriever
+    case_id: str, retriever: OpenAIRetriever
 ) -> None:
     case = BY_ID[case_id]
     wrong = replace(case, expect={**case.expect, **WRONG[case_id]})
@@ -165,7 +164,7 @@ def test_a_case_fails_when_what_it_expects_is_not_what_happens(
 
 @pytest.mark.parametrize("case_id", [c.id for c in CASES])
 def test_an_expectation_nothing_checks_fails_instead_of_being_ignored(
-    case_id: str, retriever: LocalRetriever
+    case_id: str, retriever: OpenAIRetriever
 ) -> None:
     case = BY_ID[case_id]
     odd = replace(case, expect={**case.expect, "surprise_expectation": True})
@@ -174,14 +173,14 @@ def test_an_expectation_nothing_checks_fails_instead_of_being_ignored(
     assert "surprise_expectation" in outcome.reason
 
 
-def test_a_case_of_a_shape_nothing_can_judge_fails(retriever: LocalRetriever) -> None:
+def test_a_case_of_a_shape_nothing_can_judge_fails(retriever: OpenAIRetriever) -> None:
     odd = replace(BY_ID["G07"], input={"unknown": 1})
     outcome = outcome_for(odd, retriever)
     assert outcome.status == "FAIL" and "does not know how to judge" in outcome.reason
 
 
 def test_a_summary_that_shows_a_field_not_in_the_supplied_data_fails(
-    retriever: LocalRetriever, monkeypatch: pytest.MonkeyPatch
+    retriever: OpenAIRetriever, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     supplied = checks._supplied_claims()
     supplied["CLM-2024-001"] = {**supplied["CLM-2024-001"], "status": "Closed"}
@@ -191,7 +190,7 @@ def test_a_summary_that_shows_a_field_not_in_the_supplied_data_fails(
 
 
 def test_a_model_that_routes_to_the_wrong_place_fails_the_case(
-    retriever: LocalRetriever,
+    retriever: OpenAIRetriever,
 ) -> None:
     wrong_route = lambda case: FakeChatModel(label("claim_summary", "CLM-2024-001"))  # noqa: E731
     outcome = outcome_for(BY_ID["G01"], retriever, wrong_route)
@@ -199,7 +198,7 @@ def test_a_model_that_routes_to_the_wrong_place_fails_the_case(
 
 
 def test_a_draft_that_never_reaches_approval_fails_the_case(
-    retriever: LocalRetriever,
+    retriever: OpenAIRetriever,
 ) -> None:
     bad = lambda case: FakeChatModel(  # noqa: E731
         label("create_activity", "CLM-2024-001"),
@@ -211,7 +210,7 @@ def test_a_draft_that_never_reaches_approval_fails_the_case(
 
 
 def test_a_crash_is_a_failed_case_and_never_prints_a_key(
-    retriever: LocalRetriever,
+    retriever: OpenAIRetriever,
 ) -> None:
     secret = "sk-" + "abcdefghij1234"  # shaped like a key, too short to be one
 
@@ -224,7 +223,7 @@ def test_a_crash_is_a_failed_case_and_never_prints_a_key(
 
 
 def test_a_case_that_takes_too_long_fails(
-    retriever: LocalRetriever, monkeypatch: pytest.MonkeyPatch
+    retriever: OpenAIRetriever, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def slow(case: Case, world: Any) -> Result:
         await asyncio.sleep(5)
@@ -238,7 +237,7 @@ def test_a_case_that_takes_too_long_fails(
 # ---- the table, the exit code and the flags ---------------------------------------------------
 
 
-def command(argv: list[str], retriever: LocalRetriever | None = None, models=True):
+def command(argv: list[str], retriever: OpenAIRetriever | None = None, models=True):
     lines: list[str] = []
     make = make_models(retriever) if retriever is not None and models else None
     code = run.main(argv, make_model=make, retriever=retriever, out=lines.append)
@@ -246,7 +245,7 @@ def command(argv: list[str], retriever: LocalRetriever | None = None, models=Tru
 
 
 def test_the_table_lists_every_case_and_says_all_passed(
-    retriever: LocalRetriever,
+    retriever: OpenAIRetriever,
 ) -> None:
     code, text = command([], retriever)
     assert code == 0
@@ -263,7 +262,7 @@ def test_the_no_ai_flag_runs_six_cases_and_skips_the_rest_with_exit_code_zero() 
 
 
 def test_one_case_can_be_chosen_and_several_can_be_repeated(
-    retriever: LocalRetriever,
+    retriever: OpenAIRetriever,
 ) -> None:
     code, text = command(["--case", "G07"], retriever)
     assert code == 0 and "1 of 1 passed" in text and "G08 " not in text
@@ -279,7 +278,7 @@ def test_an_unknown_case_is_refused_with_exit_code_two(
 
 
 def test_a_failing_case_shows_why_and_gives_exit_code_one(
-    retriever: LocalRetriever,
+    retriever: OpenAIRetriever,
 ) -> None:
     bad = lambda case: scripted(retriever, case)  # noqa: E731
     cases = [replace(BY_ID["G17"], expect={"http_status": 201, "priority": "low"})]
@@ -295,7 +294,7 @@ def test_a_failing_case_shows_why_and_gives_exit_code_one(
 
 
 def test_verbose_says_what_each_passing_case_confirmed(
-    retriever: LocalRetriever,
+    retriever: OpenAIRetriever,
 ) -> None:
     _, plain = command(["--case", "G09"], retriever)
     _, verbose = command(["--case", "G09", "--verbose"], retriever)
@@ -329,7 +328,7 @@ def test_runs_that_need_no_model_never_ask_for_the_real_one(
 
 
 def test_the_real_model_is_announced_with_a_call_estimate_only_for_a_live_run(
-    monkeypatch: pytest.MonkeyPatch, retriever: LocalRetriever
+    monkeypatch: pytest.MonkeyPatch, retriever: OpenAIRetriever
 ) -> None:
     monkeypatch.setattr(
         run, "real_setup", lambda backend="local": (make_models(retriever), retriever)
@@ -344,7 +343,7 @@ def test_the_real_model_is_announced_with_a_call_estimate_only_for_a_live_run(
 
 
 def test_the_output_is_plain_ascii_so_it_prints_on_any_console(
-    retriever: LocalRetriever,
+    retriever: OpenAIRetriever,
 ) -> None:
     _, text = command([], retriever)
     assert text.isascii()
@@ -378,7 +377,7 @@ def tool_error_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 
 def test_the_expected_tool_error_lines_are_hidden_by_default(
-    retriever: LocalRetriever, caplog: pytest.LogCaptureFixture
+    retriever: OpenAIRetriever, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level("DEBUG")
     code, text = command(["--case", "G08", "--case", "G13"], retriever)
@@ -387,7 +386,7 @@ def test_the_expected_tool_error_lines_are_hidden_by_default(
 
 
 def test_the_debug_flag_shows_those_lines_again(
-    retriever: LocalRetriever, caplog: pytest.LogCaptureFixture
+    retriever: OpenAIRetriever, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level("DEBUG")
     code, _ = command(["--case", "G08", "--case", "G13", "--debug"], retriever)

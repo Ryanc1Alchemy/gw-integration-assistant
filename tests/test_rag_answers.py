@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 
 import pytest
-from langchain_core.vectorstores import InMemoryVectorStore
 
 from assistant.answers import (
     MAX_ATTEMPTS,
@@ -12,11 +11,10 @@ from assistant.answers import (
     answer_question,
     check_draft,
 )
-from assistant.rag import build_index, split_docs
-from assistant.retrieval import DEFAULT_K, LocalRetriever, retrieve
+from assistant.openai_retriever import DEFAULT_K, OpenAIRetriever
 from contracts.releases import UnknownReleaseError
 from data_pack.loaders import DocExcerpt, DocSection, load_docs
-from tests.fake_embeddings import FakeEmbeddings
+from tests.fake_search import offline_retriever, offline_search
 
 PRODUCT = "Guidewire ClaimCenter"
 CURRENT = "Kufri 2024.1"
@@ -71,16 +69,22 @@ def good(
 
 
 @pytest.fixture(scope="module")
-def store() -> InMemoryVectorStore:
-    """The trainer's documents plus a test-only older release, with the fake embedder."""
-    return build_index(FakeEmbeddings(), split_docs([*load_docs(), OLDER_DOC]))
+def store() -> tuple:
+    """A fake OpenAI holding the trainer's documents plus a test-only older release: (client, store id)."""
+    client, retriever = offline_search([*load_docs(), OLDER_DOC])
+    return client, retriever._store_id
+
+
+def search(store, k: int = DEFAULT_K) -> OpenAIRetriever:
+    """The real retriever over the fake OpenAI."""
+    return OpenAIRetriever(store[0], store[1], k=k)
 
 
 def ask(drafter, store, question: str = QUESTION, release: str = CURRENT, **kwargs):
-    """Answer a question for the example product, searching the local index."""
+    """Answer a question for the example product, searching the fake OpenAI store."""
     k = kwargs.pop("k", DEFAULT_K)
     return answer_question(
-        drafter, LocalRetriever(store, k=k), question, PRODUCT, release, **kwargs
+        drafter, search(store, k), question, PRODUCT, release, **kwargs
     )
 
 
@@ -90,7 +94,7 @@ def test_a_good_answer_is_shown_with_citations_built_from_the_real_pieces(
     """The text is the model's, but every citation field comes from a retrieved piece."""
     drafter = ScriptedDrafter(good(cited=[1, 2]))
     answer = ask(drafter, store)
-    hits = retrieve(store, QUESTION, PRODUCT, CURRENT).hits
+    hits = search(store).retrieve(QUESTION, PRODUCT, CURRENT).hits
     assert answer.status == "ok"
     assert answer.text == "A token lasts 3600 seconds [1]."
     assert answer.attempts == 1
@@ -112,7 +116,7 @@ def test_a_good_answer_is_shown_with_citations_built_from_the_real_pieces(
 
 def test_a_citation_number_picks_the_matching_retrieved_piece(store) -> None:
     """Citing [3] shows source 3, whatever else the model wrote."""
-    hits = retrieve(store, QUESTION, PRODUCT, CURRENT).hits
+    hits = search(store).retrieve(QUESTION, PRODUCT, CURRENT).hits
     answer = ask(
         ScriptedDrafter(good("It is in the third source [3].", cited=[3])), store
     )
@@ -271,14 +275,14 @@ def test_the_question_and_release_are_passed_to_the_drafter(store) -> None:
     [("G04", "no_documentation_for_release"), ("G05", "no_documentation_for_release")],
 )
 def test_golden_cases_g04_and_g05_releases_without_documents(
-    case_id: str, status: str
+    case_id: str, status: str, store
 ) -> None:
     """Golden cases G04 and G05 against the real index: a fixed answer and no model call."""
     case = GOLDEN[case_id]
     drafter = ScriptedDrafter()
     answer = answer_question(
         drafter,
-        LocalRetriever(build_index(FakeEmbeddings())),
+        offline_retriever(),
         case["input"]["question"],
         PRODUCT,
         case["release"],

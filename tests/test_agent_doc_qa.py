@@ -1,7 +1,7 @@
 """Tests for the agent's documentation-question route (R1 through the graph).
 
 The model is a scripted fake (classification first, then answer drafts) and the search is either the
-local index with fake embeddings or a fake retriever. No test calls OpenAI or reads the key.
+real retriever over an in-memory fake OpenAI, or a fake retriever. No test calls OpenAI or reads the key.
 """
 
 import pytest
@@ -9,10 +9,9 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 from assistant.answers import AnswerDraft
 from assistant.graph import build_graph
-from assistant.rag import build_index
-from assistant.retrieval import LocalRetriever
+from assistant.openai_retriever import OpenAIRetriever
 from assistant.retriever import CrossReleaseError, Hit, RetrievalResult
-from tests.fake_embeddings import FakeEmbeddings
+from tests.fake_search import offline_retriever
 from tests.test_agent_routing import (
     FakeChatModel,
     FakeChecker,
@@ -29,9 +28,9 @@ QUESTION = "how long does an access token last"
 
 
 @pytest.fixture(scope="module")
-def retriever() -> LocalRetriever:
+def retriever() -> OpenAIRetriever:
     """The trainer's documents with the fake embedder, behind the Retriever interface."""
-    return LocalRetriever(build_index(FakeEmbeddings()))
+    return offline_retriever()
 
 
 class RecordingRetriever:

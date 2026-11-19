@@ -2,7 +2,6 @@
 
     uv run python -m evaluation.run              # every case, with the real OpenAI model
     uv run python -m evaluation.run --no-ai      # only the cases that need no model (free)
-    uv run python -m evaluation.run --backend local    # search on this computer (default: openai)
     uv run python -m evaluation.run --case G07   # one case (repeat --case for several)
     uv run python -m evaluation.run --verbose    # also say what each passing case confirmed
     uv run python -m evaluation.run --debug      # also show the MCP library's tool-error log lines
@@ -179,7 +178,7 @@ def exit_code(outcomes: Sequence[Outcome]) -> int:
 # ---- the command ------------------------------------------------------------------------------
 
 
-def real_setup(backend: str = "openai") -> tuple[ModelFactory, Retriever]:
+def real_setup() -> tuple[ModelFactory, Retriever]:
     """The real model and the real document search. Raises a plain error if a setting is missing."""
     # Imported here so that importing this module (and its tests) stays fast.
     import os
@@ -189,7 +188,7 @@ def real_setup(backend: str = "openai") -> tuple[ModelFactory, Retriever]:
 
     model = get_llm()  # raises a clear error naming OPENAI_API_KEY if it is not set
     try:
-        retriever = make_retriever(backend, os.environ)
+        retriever = make_retriever(os.environ)
     except BackendSettingsError as error:
         raise RuntimeError(error.message) from error
     return (lambda case: model), retriever
@@ -206,12 +205,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-ai",
         action="store_true",
         help="run only the cases that need no model; the rest are skipped",
-    )
-    parser.add_argument(
-        "--backend",
-        choices=["local", "openai"],
-        default="openai",
-        help="which document search to use (default: openai)",
     )
     parser.add_argument(
         "--verbose", action="store_true", help="say what each passing case confirmed"
@@ -254,7 +247,7 @@ def main(
     live = False
     if needs_model and make_model is None:
         try:
-            make_model, retriever = real_setup(args.backend)
+            make_model, retriever = real_setup()
         except RuntimeError as error:
             print(
                 f"{error} Or run with --no-ai to run only the cases that need no model.",
@@ -267,7 +260,7 @@ def main(
     note = ""
     if live:
         calls = sum(case.needs_model for case in cases) * CALLS_PER_AGENT_CASE
-        note = f" Using the real model ({MODEL}); about {calls} small calls. Search: {args.backend}."
+        note = f" Using the real model ({MODEL}); about {calls} small calls. Search: openai."
     out(f"Golden set: {len(cases)} case(s).{note}")
     out("")
     out(HEADER)
