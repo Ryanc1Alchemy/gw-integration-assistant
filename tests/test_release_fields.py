@@ -284,6 +284,41 @@ async def test_the_reopen_reason_never_reaches_the_model_before_2024_1(
     assert narrative_fields(claim or {})["reopenReason"] == raw["reopenReason"]
 
 
+@pytest.mark.parametrize("claim_id", CLAIM_IDS)
+@pytest.mark.parametrize("release", RELEASES)
+async def test_the_short_summary_input_and_the_fact_sentence_hold_nothing_the_release_lacks(
+    mcp_server, claim_id: str, release: str
+) -> None:
+    """The release matrix for the short summary: what the model is shown and the sentence code writes."""
+    from assistant.claims import claim_summary_sentence, narrative_input
+
+    lookup = await McpClaimSource(Client(mcp_server)).get_claim(claim_id, release)
+    assert lookup.status == "ok" and lookup.claim is not None
+    raw = next(c for c in RAW_CLAIMS if c["claimId"] == claim_id)
+    shown, source = narrative_input(lookup.claim, release)
+    sentence = claim_summary_sentence(lookup.claim) or ""
+    seen = " ".join([*shown.values(), *(str(v) for v in source.values())])
+    for field in MISSING["Claim"][release]:
+        assert field not in shown and field not in source, field
+        assert FACT_LABEL[field] not in sentence
+        if raw.get(field) is not None:  # the value itself never reaches either
+            text = (
+                f"{raw[field]:,.2f}"
+                if isinstance(raw[field], float)
+                else str(raw[field])
+            )
+            assert text not in sentence and text not in seen, (field, release)
+    if release != LATEST:  # the notes are held back where a claim field is missing
+        assert "notes" not in shown and raw["notes"] not in seen
+    else:
+        assert "notes" in shown  # and shown where the release has every field
+    # what the release does have is in the sentence
+    assert (
+        "Total incurred loss" in sentence
+        or "totalIncurredLoss" in MISSING["Claim"][release]
+    )
+
+
 def test_the_assistant_does_not_filter_by_release_itself() -> None:
     """It shows only what the API returns, so one rule in one place decides what a release has."""
     for folder in ("assistant", "mcp_server"):

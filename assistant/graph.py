@@ -76,8 +76,8 @@ from assistant.claim_source import ClaimSource
 from assistant.claims import (
     Fact,
     LlmNarrator,
-    NarrativeOutcome,
     claim_facts,
+    claim_summary_sentence,
     narrate_claim,
     render_claim,
 )
@@ -86,7 +86,6 @@ from contracts.release_messages import (
     activity_field_message,
     claim_field_message,
     drop_unavailable_request_fields,
-    lacks_claim_fields,
     requested_unavailable,
 )
 from contracts.releases import UnknownReleaseError, resolve_release
@@ -304,6 +303,7 @@ def _claim_reply(
     facts: list[Fact] | None = None,
     narrative: str | None = None,
     not_available: list[str] | None = None,
+    summary: str | None = None,
 ) -> dict[str, Any]:
     """A claim_summary result, also added to the conversation."""
     result: dict[str, Any] = {
@@ -315,6 +315,7 @@ def _claim_reply(
         result["claim"] = claim
         result["facts"] = [asdict(fact) for fact in facts or []]
         result["narrative"] = narrative
+        result["summary"] = summary
     if not_available:
         result["not_available"] = not_available
     return {"messages": [AIMessage(message)], "result": result}
@@ -333,26 +334,18 @@ def make_claim_summary(llm: BaseChatModel, claims: ClaimSource):
             status = "not_found" if lookup.status == "not_found" else "lookup_failed"
             return _claim_reply(status, lookup.message)
         facts = claim_facts(lookup.claim)
-        if lacks_claim_fields(state["release"]):
-            # A release that hides claim fields shows no AI wording, so the notes cannot seem to
-            # contradict the "not available" sentence. The model is not asked at all.
-            outcome = NarrativeOutcome("narrative_withheld", None, 0)
-        else:
-            outcome = narrate_claim(narrator, lookup.claim, state["release"])
+        # The model is shown only what the release has (see ``narrative_input``). If its summary does not
+        # pass the checks, plain code writes a short one from the facts, so a summary is always shown.
+        outcome = narrate_claim(narrator, lookup.claim, state["release"])
+        summary = None if outcome.text else claim_summary_sentence(lookup.claim)
         # Plain code reads the user's own words: if they name a field this release lacks, say so.
         missing = requested_unavailable(
             "Claim", latest_user_text(state["messages"]), state["release"]
         )
         notices = [claim_field_message(f, state["release"]) for f in missing]
-        text = render_claim(
-            lookup.claim,
-            facts,
-            outcome.text,
-            notices,
-            outcome.status == "narrative_withheld",
-        )
+        text = render_claim(lookup.claim, facts, outcome.text, notices, summary)
         return _claim_reply(
-            outcome.status, text, lookup.claim, facts, outcome.text, notices
+            outcome.status, text, lookup.claim, facts, outcome.text, notices, summary
         )
 
     return claim_summary

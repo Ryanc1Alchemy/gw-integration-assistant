@@ -35,6 +35,7 @@ from contracts.release_messages import (
     requested_unavailable,
 )
 from contracts.releases import release_names, unavailable_fields
+from data_pack.loaders import DATA_DIR, load_json
 from mcp_server.mock_client import MockApiClient
 from mcp_server.server import build_server
 from tests.fake_search import offline_retriever
@@ -679,10 +680,12 @@ async def test_golden_g22_priority_request_on_2023_1(mcp: Client, spy: SpyHttp) 
     assert "priority" not in spy.posted[0]
 
 
-# ---- no AI wording on a release that hides claim fields ---------------------------------------
+# ---- the short summary on a release that hides claim fields -----------------------------------
+
+RAW = {c["claimId"]: c for c in load_json(DATA_DIR / "claims.json")}
 
 
-def test_only_releases_that_hide_claim_fields_withhold_the_ai_wording() -> None:
+def test_only_releases_that_hide_claim_fields_hold_back_the_notes() -> None:
     from contracts.release_messages import lacks_claim_fields
 
     assert lacks_claim_fields("Kufri 2024.1") is False
@@ -690,31 +693,125 @@ def test_only_releases_that_hide_claim_fields_withhold_the_ai_wording() -> None:
     assert lacks_claim_fields("Kufri 2023.1") is True
 
 
-@pytest.mark.parametrize("release", ["Kufri 2023.2", "Kufri 2023.1"])
-@pytest.mark.parametrize("claim_id", ["CLM-2024-001", "CLM-2024-002", "CLM-2024-003"])
-async def test_a_release_that_hides_claim_fields_shows_facts_without_ai_wording(
-    mcp: Client, release: str, claim_id: str
-) -> None:
-    from assistant.claims import NARRATIVE_WITHHELD_MESSAGE
+def short(claim_id: str) -> str:
+    """A short summary that passes every check for this claim (it says the status and nothing else)."""
+    return f"{RAW[claim_id]['status']} claim after the loss."
 
-    model = FakeChatModel(label("claim_summary", claim_id), Narrative(narrative=GOOD))
+
+async def summarise(mcp: Client, release: str, claim_id: str, *answers: Narrative):
+    model = FakeChatModel(label("claim_summary", claim_id), *answers)
     state = await real_graph(mcp, model).ainvoke(
         {
             "messages": [HumanMessage(f"Summarise claim {claim_id}")],
             "product": PRODUCT,
             "release": release,
         },
-        {"configurable": {"thread_id": "w"}},
+        {"configurable": {"thread_id": f"{release}-{claim_id}"}},
     )
-    result = state["result"]
-    assert result["status"] == "narrative_withheld"
-    assert result["narrative"] is None
+    return state["result"], model
+
+
+def shown_to_model(model: FakeChatModel) -> str:
+    """The text of the summary request the model received (its second call)."""
+    return " ".join(str(m.content) for m in model.calls[1])
+
+
+@pytest.mark.parametrize("release", ["Kufri 2023.2", "Kufri 2023.1"])
+@pytest.mark.parametrize("claim_id", ["CLM-2024-001", "CLM-2024-002", "CLM-2024-003"])
+async def test_a_release_that_hides_claim_fields_still_gets_a_short_ai_summary(
+    mcp: Client, release: str, claim_id: str
+) -> None:
+    text = short(claim_id)
+    result, model = await summarise(mcp, release, claim_id, Narrative(narrative=text))
+    assert result["status"] == "ok" and result["narrative"] == text
+    assert len(model.calls) == 2  # the route, then the summary: the model IS asked now
+    assert text in result["message"] and result["facts"]
+
+
+@pytest.mark.parametrize("release", ["Kufri 2023.2", "Kufri 2023.1"])
+@pytest.mark.parametrize("claim_id", ["CLM-2024-001", "CLM-2024-002", "CLM-2024-003"])
+async def test_on_those_releases_the_model_is_not_shown_the_notes_or_a_field_the_release_lacks(
+    mcp: Client, release: str, claim_id: str
+) -> None:
+    _, model = await summarise(
+        mcp, release, claim_id, Narrative(narrative=short(claim_id))
+    )
+    seen = shown_to_model(model)
+    raw = RAW[claim_id]
+    assert raw["lossDescription"] in seen  # what happened is shown
+    assert raw["notes"] not in seen  # the notes can carry what the release hides
+    if raw.get("reopenReason"):
+        assert raw["reopenReason"] not in seen
+    for field in unavailable_fields("Claim", release):
+        assert field not in seen, field
+    if release == "Kufri 2023.1":
+        assert "totalIncurredLoss" not in seen
+        assert f"{raw['totalIncurredLoss']:,.2f}" not in seen
+    else:  # 2023.2 has the total, so the model may mention it
+        assert "totalIncurredLoss" in seen
+
+
+async def test_on_2023_1_a_summary_with_an_amount_never_reaches_the_page(
+    mcp: Client,
+) -> None:
+    """The reported case: CLM-2024-003 on 2023.1 must not state the first settlement next to the 'not shown' line."""
+    settled = Narrative(
+        narrative="Reopened liability claim, initially settled for EUR 2,200."
+    )
+    result, model = await summarise(
+        mcp, "Kufri 2023.1", "CLM-2024-003", settled, settled
+    )
+    assert result["status"] == "narrative_unavailable"
+    assert len(model.calls) == 3  # the route, the summary, one retry
+    assert "2,200" not in result["summary"]
+    shown_summary = result["message"].split("checked against the claim:")[0]
     assert (
-        len(model.calls) == 1
-    )  # only the routing call: the model was never asked to retell
-    assert NARRATIVE_WITHHELD_MESSAGE in result["message"]
-    assert GOOD not in result["message"]
-    assert result["facts"]  # the facts are still there
+        "EUR" not in result["summary"]
+        and "Total incurred loss" not in result["summary"]
+    )
+    assert shown_summary  # the facts and the sentence from the facts are shown instead
+
+
+async def test_on_2023_2_the_same_summary_is_accepted_because_the_release_has_the_total(
+    mcp: Client,
+) -> None:
+    settled = Narrative(
+        narrative="Reopened liability claim, initially settled for EUR 2,200."
+    )
+    result, _ = await summarise(mcp, "Kufri 2023.2", "CLM-2024-003", settled)
+    assert result["status"] == "ok" and result["narrative"] == settled.narrative
+
+
+async def test_the_latest_release_shows_the_model_the_notes_and_the_reopen_reason(
+    mcp: Client,
+) -> None:
+    _, model = await summarise(
+        mcp, "Kufri 2024.1", "CLM-2024-003", Narrative(narrative=short("CLM-2024-003"))
+    )
+    seen = shown_to_model(model)
+    assert RAW["CLM-2024-003"]["notes"] in seen
+    assert RAW["CLM-2024-003"]["reopenReason"] in seen
+
+
+@pytest.mark.parametrize("release", ["Kufri 2023.2", "Kufri 2023.1"])
+async def test_a_summary_that_fails_the_checks_falls_back_to_a_sentence_from_the_facts(
+    mcp: Client, release: str
+) -> None:
+    bad = Narrative(narrative="The total is 9,999 EUR.")
+    result, model = await summarise(mcp, release, "CLM-2024-003", bad, bad)
+    assert result["status"] == "narrative_unavailable" and result["narrative"] is None
+    assert len(model.calls) == 3  # the route, the summary, one retry
+    sentence = result["summary"]
+    assert sentence in result["message"] and "9,999" not in result["message"]
+    assert sentence.startswith("Reopened Liability claim CLM-2024-003")
+    assert (
+        "Reopen reason" not in sentence
+        and RAW["CLM-2024-003"]["reopenReason"] not in sentence
+    )
+    if release == "Kufri 2023.1":
+        assert "Total incurred loss" not in sentence
+    else:
+        assert "Total incurred loss 7,800.00 EUR." in sentence
 
 
 async def test_the_latest_release_still_shows_the_checked_ai_wording(
