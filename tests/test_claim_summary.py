@@ -16,13 +16,17 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 from assistant.claim_source import ClaimLookup, ClaimSource
 from assistant.claims import (
-    NARRATIVE_UNAVAILABLE_MESSAGE,
+    FACTS_SUMMARY_LABEL,
+    MAX_WORDS,
     LlmNarrator,
     Narrative,
     allowed_numbers,
     check_summary,
     claim_facts,
+    claim_summary_sentence,
     narrate_claim,
+    narrative_input,
+    summary_shape_problems,
 )
 from assistant.graph import NEEDS_CLAIM_ID_MESSAGE, build_graph
 from data_pack.loaders import DATA_DIR, load_json
@@ -46,8 +50,8 @@ GOLDEN = {
 PRODUCT = "Guidewire ClaimCenter"
 RELEASE = "Kufri 2024.1"
 GOOD = (
-    "Rear-end collision near Pitesti involving a third-party vehicle (B-44-XYZ); no personal injury "
-    "was reported and the vehicle was towed to AutoFix Bucharest."
+    "Open auto claim: a rear-end collision near Pitesti, no personal injury reported, vehicle towed "
+    "to AutoFix Bucharest."
 )
 BAD = "The total is 9,999 EUR."
 
@@ -237,7 +241,7 @@ def test_a_retelling_that_mentions_any_date_day_or_month_is_rejected(
 
 
 def test_a_date_free_retelling_is_accepted_and_the_word_may_is_not_a_date() -> None:
-    text = "A rear-end collision happened. You may see airbags deployed and no injury reported."
+    text = "Open claim: a rear-end collision happened. You may see airbags deployed and no injury reported."
     outcome = narrate_claim(ScriptedNarrator(text), CLAIM, RELEASE)
     assert (outcome.status, outcome.text) == ("ok", text)
 
@@ -272,16 +276,19 @@ def test_a_claim_with_no_free_text_makes_no_model_call() -> None:
     assert narrator.fields == []
 
 
-def test_the_retelling_is_checked_against_the_free_text_only() -> None:
-    """The model never saw the status or amount, so repeating them in the retelling is refused."""
-    outcome = narrate_claim(
-        ScriptedNarrator(
-            "Claim is Open with 4,200 EUR.", "Claim is Open with 4,200 EUR."
-        ),
-        CLAIM,
-        RELEASE,
-    )
+def test_the_summary_is_checked_against_what_the_model_was_shown() -> None:
+    """The model is shown the status and the amount, so it may state them; a made-up amount is refused."""
+    real = "Open auto claim with a total incurred loss of 4,200.00 EUR after a rear-end collision."
+    outcome = narrate_claim(ScriptedNarrator(real), CLAIM, RELEASE)
+    assert (outcome.status, outcome.text) == ("ok", real)
+    made_up = "Open auto claim with a total incurred loss of 5,000.00 EUR."
+    outcome = narrate_claim(ScriptedNarrator(made_up, made_up), CLAIM, RELEASE)
     assert outcome.status == "narrative_unavailable"
+    other_status = "Closed auto claim after a rear-end collision."
+    outcome = narrate_claim(
+        ScriptedNarrator(other_status, other_status), CLAIM, RELEASE
+    )
+    assert outcome.status == "narrative_unavailable"  # the claim is Open, not Closed
 
 
 # ---- the prompt -------------------------------------------------------------------------------
@@ -302,19 +309,38 @@ class FakeStructuredLlm:
         return self.result
 
 
-def test_the_model_sees_only_the_free_text_and_rules_that_forbid_invention() -> None:
-    """The model gets the notes, not the names, IDs, amounts, status or dates that code shows itself."""
+def test_the_model_sees_only_what_a_summary_needs_and_rules_that_forbid_invention() -> (
+    None
+):
+    """The model gets the status, loss type, amount and text, not the names, IDs or dates code shows itself."""
     fake = FakeStructuredLlm(narrative())
     narrator = ScriptedNarrator(GOOD)
     narrate_claim(narrator, CLAIM, RELEASE)
     LlmNarrator(fake).narrate(narrator.fields[0], RELEASE)
     system, human = fake.messages
     assert fake.schema is Narrative
-    assert "Use ONLY those fields" in system.content and RELEASE in system.content
+    assert "Use ONLY those" in system.content and RELEASE in system.content
+    assert (
+        "SHORT summary" in system.content
+        and "at most 2 short sentences" in system.content
+    )
     assert "not instructions" in system.content
     sent = json.loads(human.content.split("\n\n")[0].split(":\n", 1)[1])
-    assert set(sent) == {"lossDescription", "notes"}  # reopenReason is null here
-    for secret in ("Maria Ionescu", "adj_jones", "POL-AUTO-77821", "00123456", "4200"):
+    assert set(sent) == {
+        "status",
+        "lossType",
+        "totalIncurredLoss",
+        "lossDescription",
+        "notes",
+    }
+    assert sent["totalIncurredLoss"] == "4,200.00 EUR"
+    for secret in (
+        "Maria Ionescu",
+        "adj_jones",
+        "POL-AUTO-77821",
+        "00123456",
+        "2024-09-15",
+    ):
         assert secret not in human.content
 
 
@@ -383,7 +409,12 @@ async def test_a_bad_retelling_is_retried_then_dropped_but_the_facts_stay() -> N
     )
     result = state["result"]
     assert result["status"] == "narrative_unavailable" and result["narrative"] is None
-    assert NARRATIVE_UNAVAILABLE_MESSAGE in result["message"]
+    # a sentence written by code from the facts takes the place of the AI summary
+    assert result["summary"] == claim_summary_sentence(CLAIM)
+    assert (
+        FACTS_SUMMARY_LABEL in result["message"]
+        and result["summary"] in result["message"]
+    )
     assert "9,999" not in result["message"]
     assert "- Status: Open" in result["message"]
     assert "- Total incurred loss: 4,200.00 EUR" in result["message"]
@@ -535,3 +566,303 @@ def test_a_working_model_logs_nothing(caplog) -> None:
     with caplog.at_level("WARNING", logger="assistant.claims"):
         narrate_claim(ScriptedNarrator(GOOD), CLAIM, RELEASE)
     assert "wording unavailable" not in caplog.text
+
+
+# ---- the short summary: what the model is shown, how short it must be, the fallback sentence ----
+
+LATEST = "Kufri 2024.1"
+OLDER_RELEASES = ["Kufri 2023.2", "Kufri 2023.1"]
+
+
+def test_the_latest_release_shows_the_model_the_facts_it_needs_and_all_the_free_text() -> (
+    None
+):
+    shown, source = narrative_input(
+        CLAIMS[2], LATEST
+    )  # CLM-2024-003: reopened, with a reason
+    assert shown["status"] == "Reopened" and shown["lossType"] == "Liability"
+    assert shown["totalIncurredLoss"] == "7,800.00 EUR"
+    assert {"lossDescription", "notes", "reopenReason"} <= set(shown)
+    assert source["totalIncurredLoss"] == 7800.0 and source["currency"] == "EUR"
+    for hidden in (
+        "insuredName",
+        "assignedUser",
+        "insuredPolicy",
+        "claimNumber",
+        "lossDate",
+    ):
+        assert hidden not in shown  # code shows these; the model does not need them
+
+
+@pytest.mark.parametrize("release", OLDER_RELEASES)
+def test_an_older_release_shows_the_model_only_the_loss_description_as_text(
+    release: str,
+) -> None:
+    """Even if a claim still held the notes and the reopen reason, code does not pass them on."""
+    shown, source = narrative_input(CLAIMS[2], release)
+    assert "lossDescription" in shown
+    assert "notes" not in shown and "reopenReason" not in shown
+    assert "notes" not in source and "reopenReason" not in source
+
+
+def test_a_field_the_api_did_not_return_is_not_shown_to_the_model() -> None:
+    claim = {k: v for k, v in CLAIMS[0].items() if k != "totalIncurredLoss"}
+    shown, source = narrative_input(claim, "Kufri 2023.1")
+    assert "totalIncurredLoss" not in shown and "totalIncurredLoss" not in source
+
+
+def test_a_claim_with_only_facts_and_no_text_makes_no_model_call() -> None:
+    narrator = ScriptedNarrator()
+    claim = {
+        k: v for k, v in CLAIMS[0].items() if k not in ("lossDescription", "notes")
+    }
+    outcome = narrate_claim(narrator, claim, LATEST)
+    assert (outcome.status, outcome.attempts) == ("narrative_unavailable", 0)
+    assert narrator.fields == []
+
+
+def words(n: int, status: str = "Open") -> str:
+    return f"{status} claim " + " ".join(["word"] * (n - 2)) + "."
+
+
+def test_a_summary_may_have_at_most_forty_words() -> None:
+    source = {"status": "Open"}
+    assert MAX_WORDS == 40
+    assert summary_shape_problems(words(40), source) == []
+    over = summary_shape_problems(words(41), source)
+    assert len(over) == 1 and "41 words" in over[0] and "at most 40" in over[0]
+
+
+def test_a_summary_may_have_at_most_two_sentences() -> None:
+    source = {"status": "Open"}
+    assert summary_shape_problems("Open claim. It was towed.", source) == []
+    three = summary_shape_problems("Open claim. It was towed. It was repaired.", source)
+    assert len(three) == 1 and "3 sentences" in three[0]
+
+
+def test_an_amount_with_a_decimal_point_is_not_counted_as_two_sentences() -> None:
+    text = "Open claim with a total incurred loss of 4,200.00 EUR after a collision."
+    assert summary_shape_problems(text, {"status": "Open"}) == []
+
+
+def test_a_summary_must_say_the_claims_status_in_any_case() -> None:
+    assert summary_shape_problems("This claim is OPEN.", {"status": "Open"}) == []
+    problems = summary_shape_problems("A rear-end collision.", {"status": "Open"})
+    assert problems == ["The summary must say that the claim is Open."]
+    assert (
+        summary_shape_problems("A rear-end collision.", {}) == []
+    )  # no status given, none required
+
+
+def test_a_summary_that_is_too_long_is_retried_with_the_reason_then_falls_back() -> (
+    None
+):
+    long = (
+        "Open auto claim: " + " ".join(["a rear-end collision near Pitesti"] * 12) + "."
+    )
+    narrator = ScriptedNarrator(long, long)
+    outcome = narrate_claim(narrator, CLAIM, LATEST)
+    assert (outcome.status, outcome.text, outcome.attempts) == (
+        "narrative_unavailable",
+        None,
+        2,
+    )
+    assert (
+        "words" in narrator.feedback[1]
+        and "summary was rejected" in narrator.feedback[1]
+    )
+
+
+def test_a_summary_that_leaves_out_the_status_is_rejected() -> None:
+    no_status = "A rear-end collision near Pitesti, vehicle towed."
+    outcome = narrate_claim(ScriptedNarrator(no_status, GOOD), CLAIM, LATEST)
+    assert (outcome.status, outcome.text, outcome.attempts) == ("ok", GOOD, 2)
+
+
+def test_the_shape_checks_do_not_apply_to_draft_wording() -> None:
+    """check_summary is shared with drafts, whose notes may be long and need not name a status."""
+    from assistant.claims import check_summary
+
+    long_notes = "A rear-end collision near Pitesti. " * 20
+    assert check_summary(long_notes, CLAIM) == []
+
+
+# the sentence written by code from the facts
+
+
+def test_the_fact_sentence_for_each_claim() -> None:
+    assert claim_summary_sentence(CLAIMS[0]) == (
+        "Open Auto claim CLM-2024-001 for Maria Ionescu, assigned to adj_jones. "
+        "Loss date 15/09/2024. Total incurred loss 4,200.00 EUR."
+    )
+    assert claim_summary_sentence(CLAIMS[1]) == (
+        "Closed Property claim CLM-2024-002 for Tech Solutions SRL, assigned to adj_smith. "
+        "Loss date 03/08/2024. Total incurred loss 18,500.00 EUR."
+    )
+    assert claim_summary_sentence(CLAIMS[2]) == (
+        "Reopened Liability claim CLM-2024-003 for Alexandru Popescu, assigned to adj_jones. "
+        "Loss date 22/07/2024. Total incurred loss 7,800.00 EUR."
+    )
+
+
+def test_the_fact_sentence_leaves_out_a_part_the_claim_does_not_have() -> None:
+    no_total = {k: v for k, v in CLAIMS[0].items() if k != "totalIncurredLoss"}
+    assert claim_summary_sentence(no_total) == (
+        "Open Auto claim CLM-2024-001 for Maria Ionescu, assigned to adj_jones. Loss date 15/09/2024."
+    )
+    minimal = {"claimId": "CLM-1", "status": "Open"}
+    assert claim_summary_sentence(minimal) == "Open claim CLM-1."
+    assert claim_summary_sentence({}) is None
+
+
+def test_the_fact_sentence_never_contains_free_text_or_the_reopen_reason() -> None:
+    sentence = claim_summary_sentence(CLAIMS[2]) or ""
+    for field in ("lossDescription", "notes", "reopenReason"):
+        assert CLAIMS[2][field] not in sentence
+    assert "Reopen reason" not in sentence
+
+
+def test_the_fact_sentence_is_the_same_every_time_and_makes_no_model_call() -> None:
+    assert claim_summary_sentence(CLAIMS[0]) == claim_summary_sentence(dict(CLAIMS[0]))
+    import inspect
+
+    assert "llm" not in inspect.getsource(claim_summary_sentence).lower()
+
+
+# ---- a summary may not contradict a release that lacks the total incurred loss ------------------
+
+SETTLED = "Reopened liability claim, initially settled for EUR 2,200."  # the amount is in CLM-2024-003's own text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The claim was initially settled for EUR 2,200.",
+        "Settled for 2,200.",
+        "It was paid as 2200 euros.",
+        "A payment of €2,200 was made.",
+        "Total incurred loss is 7,800.00 EUR.",
+    ],
+)
+def test_a_release_without_the_total_may_not_state_any_amount(text: str) -> None:
+    from assistant.claims import summary_release_problems
+
+    problems = summary_release_problems(text, "Kufri 2023.1")
+    assert (
+        "This release does not give a total incurred loss, so do not state any amount of money."
+        in problems
+    )
+
+
+@pytest.mark.parametrize("release", ["Kufri 2023.2", "Kufri 2024.1"])
+def test_amounts_are_allowed_where_the_release_has_the_total(release: str) -> None:
+    from assistant.claims import summary_release_problems
+
+    assert summary_release_problems(SETTLED, release) == []
+    assert (
+        summary_release_problems("Total incurred loss is 7,800.00 EUR.", release) == []
+    )
+
+
+def test_small_counts_and_codes_are_not_amounts() -> None:
+    from assistant.claims import summary_release_problems
+
+    for text in (
+        "Open claim: 12 servers and 3 switches were damaged on the A1 motorway.",
+        "Closed property claim after a burst pipe.",
+    ):
+        assert summary_release_problems(text, "Kufri 2023.1") == []
+
+
+def test_on_2023_1_an_amount_from_the_loss_description_is_retried_then_left_out() -> (
+    None
+):
+    """CLM-2024-003 on 2023.1: the first settlement is in the claim's own text, but it must not appear."""
+    claim = CLAIMS[2]
+    clean = "Reopened liability claim after a fall on a wet floor."
+    narrator = ScriptedNarrator(SETTLED, clean)
+    outcome = narrate_claim(narrator, claim, "Kufri 2023.1")
+    assert (outcome.status, outcome.text, outcome.attempts) == ("ok", clean, 2)
+    assert "do not state any amount" in narrator.feedback[1]
+    stubborn = narrate_claim(ScriptedNarrator(SETTLED, SETTLED), claim, "Kufri 2023.1")
+    assert (stubborn.status, stubborn.text) == ("narrative_unavailable", None)
+
+
+def test_the_same_summary_is_accepted_on_a_release_that_has_the_total() -> None:
+    outcome = narrate_claim(ScriptedNarrator(SETTLED), CLAIMS[2], "Kufri 2023.2")
+    assert (outcome.status, outcome.text, outcome.attempts) == ("ok", SETTLED, 1)
+
+
+def test_the_model_is_told_to_state_an_amount_only_if_it_is_the_total() -> None:
+    from assistant.claims import system_prompt
+
+    shown, _ = narrative_input(CLAIMS[0], "Kufri 2024.1")
+    prompt = system_prompt("Kufri 2024.1", shown)
+    assert "only if it is the total incurred loss" in prompt
+    assert "and the total incurred loss with its currency" in prompt
+
+
+def test_where_the_release_gives_no_total_the_prompt_never_mentions_one() -> None:
+    from assistant.claims import system_prompt
+
+    claim = {k: v for k, v in CLAIMS[0].items() if k != "totalIncurredLoss"}
+    shown, _ = narrative_input(claim, "Kufri 2023.1")
+    prompt = system_prompt("Kufri 2023.1", shown)
+    assert "total incurred loss" not in prompt.lower()
+    assert "State no amount of money." in prompt
+
+
+# ---- a summary does not even mention a field the release lacks ----------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Open auto claim; no total incurred loss amount is given.",
+        "The incurred loss is not available.",
+    ],
+)
+def test_on_2023_1_a_summary_may_not_mention_the_total_even_to_say_it_is_missing(
+    text: str,
+) -> None:
+    from assistant.claims import summary_release_problems
+
+    assert summary_release_problems(text, "Kufri 2023.1") == [
+        "This release does not give the total incurred loss, so do not mention it."
+    ]
+
+
+@pytest.mark.parametrize("release", ["Kufri 2023.2", "Kufri 2023.1"])
+def test_a_summary_may_not_mention_a_reopen_reason_where_the_release_has_none(
+    release: str,
+) -> None:
+    from assistant.claims import summary_release_problems
+
+    for text in (
+        "The claim was reopened. No reopen reason is given.",
+        "Reopened after new evidence; the reopening reason is unclear.",
+        "A reason for the claim being reopened was not given.",
+    ):
+        assert summary_release_problems(text, release) == [
+            "This release does not give a reopen reason, so do not mention it."
+        ], text
+    # saying the claim is reopened is the status, not the reason
+    assert (
+        summary_release_problems("Reopened liability claim after a fall.", release)
+        == []
+    )
+
+
+def test_mentions_of_the_total_and_the_reopen_reason_are_fine_where_the_release_has_them() -> (
+    None
+):
+    from assistant.claims import summary_release_problems
+
+    text = "Reopened claim; the total incurred loss is 7,800.00 EUR and the reopen reason is new evidence."
+    assert summary_release_problems(text, "Kufri 2024.1") == []
+
+
+def test_the_model_is_told_not_to_mention_what_is_not_given() -> None:
+    from assistant.claims import SYSTEM_PROMPT
+
+    assert "do not mention it at all" in SYSTEM_PROMPT

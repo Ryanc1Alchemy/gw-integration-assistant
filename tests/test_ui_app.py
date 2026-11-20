@@ -267,15 +267,25 @@ def test_a_claim_shows_facts_in_a_table_then_the_checked_wording(launch) -> None
     assert facts["Assigned to"] == "adj_jones" and facts["Insured"] == "Maria Ionescu"
     assert facts["Total incurred loss"] == "4,200.00 EUR"
     text = page_text(app)
-    assert "In short (AI summary)" in text and GOOD.split(";")[0] in text
+    assert "In short (AI summary)" in text and GOOD in text
     assert "Written by the AI" not in text  # the owner does not want this line shown
 
 
-def test_a_claim_without_wording_says_so_and_still_shows_the_facts(launch) -> None:
+def test_a_claim_without_ai_wording_shows_a_sentence_written_from_the_facts(
+    launch,
+) -> None:
     app, *_ = launch(label("claim_summary", "CLM-2024-001"))  # the model has no answer
     say(app, "Summarise claim CLM-2024-001")
-    assert any("No AI wording was added" in i.value for i in app.info)
-    assert len(tables(app)) == 1
+    assert not app.exception and len(tables(app)) == 1
+    markdown = [str(m.value) for m in app.markdown]
+    assert "**In short (written from the claim facts)**" in markdown
+    assert "**In short (AI summary)**" not in markdown
+    assert any(
+        "Open Auto claim CLM-2024-001 for Maria Ionescu, assigned to adj_jones."
+        in m.replace("\\", "")  # the page escapes the underscore
+        for m in markdown
+    )
+    assert not app.info and "No AI" not in page_text(app)  # no "no AI" message any more
 
 
 def test_an_unknown_claim_is_a_plain_warning_with_no_table(launch) -> None:
@@ -775,19 +785,17 @@ def test_the_loading_line_checks_again_every_two_seconds_only_while_loading(
     assert seen == [2, None]  # loaded: it stops asking
 
 
-def test_a_release_that_hides_claim_fields_shows_no_ai_wording_on_the_page(
+def test_a_release_that_hides_claim_fields_shows_a_short_ai_summary_on_the_page(
     launch,
 ) -> None:
-    from assistant.claims import NARRATIVE_WITHHELD_MESSAGE
-
-    app, *_ = launch(label("claim_summary", "CLM-2024-003"), narrative())
+    text = "Reopened liability claim after a fall on a wet floor."
+    app, *_ = launch(label("claim_summary", "CLM-2024-003"), narrative(text))
     app.sidebar.selectbox(key="release").select("Kufri 2023.1").run()
     say(app, "Summarise claim CLM-2024-003")
     assert not app.exception
-    markdown = [str(m.value) for m in app.markdown]
-    assert "**In short (AI summary)**" not in markdown
-    assert any(NARRATIVE_WITHHELD_MESSAGE in str(c.value) for c in app.caption)
-    assert NARRATIVE_WITHHELD_MESSAGE == "No AI summary for this release."
+    assert "**In short (AI summary)**" in [str(m.value) for m in app.markdown]
+    assert text in page_text(app)
+    assert "No AI summary" not in page_text(app)
     assert len(app.expander) == 1  # the claim's own text is one click away
 
 

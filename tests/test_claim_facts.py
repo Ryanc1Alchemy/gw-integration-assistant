@@ -8,7 +8,15 @@ from typing import Any
 
 import pytest
 
-from assistant.claims import Fact, claim_facts, narrative_fields, render_claim
+from assistant.claims import (
+    AI_SUMMARY_LABEL,
+    FACTS_SUMMARY_LABEL,
+    Fact,
+    claim_facts,
+    claim_summary_sentence,
+    narrative_fields,
+    render_claim,
+)
 from data_pack.loaders import DATA_DIR, load_json
 
 CLAIMS: list[dict[str, Any]] = load_json(DATA_DIR / "claims.json")
@@ -134,7 +142,7 @@ def test_the_reply_lists_the_facts_then_the_wording_then_the_original_text() -> 
     assert (
         text.index("Facts from the claim record:")
         < text.index("- Assigned to: adj_jones")
-        < text.index("AI wording of the notes")
+        < text.index(AI_SUMMARY_LABEL)
         < text.index("A retelling.")
         < text.index("Original text:")
         < text.index(f"- Notes: {C1['notes']}")
@@ -142,9 +150,11 @@ def test_the_reply_lists_the_facts_then_the_wording_then_the_original_text() -> 
     assert f"- Loss description: {C1['lossDescription']}" in text
 
 
-def test_a_reply_without_wording_says_so_and_still_has_facts_and_original_text() -> (
-    None
-):
-    text = render_claim(C1, claim_facts(C1), None)
-    assert "No AI wording was added" in text and "AI wording of the notes" not in text
+def test_a_reply_without_ai_wording_shows_the_sentence_from_the_facts() -> None:
+    summary = claim_summary_sentence(C1)
+    text = render_claim(C1, claim_facts(C1), None, None, summary)
+    assert (
+        FACTS_SUMMARY_LABEL in text and summary in text and AI_SUMMARY_LABEL not in text
+    )
+    assert "No AI" not in text  # no "no AI" message any more
     assert "- Status: Open" in text and "Original text:" in text

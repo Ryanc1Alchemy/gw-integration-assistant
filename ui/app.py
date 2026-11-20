@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import streamlit as st  # noqa: E402
 
 from assistant.activities import created_rows, draft_rows
-from assistant.claims import NARRATIVE_WITHHELD_MESSAGE  # noqa: E402
+from assistant.claims import AI_SUMMARY_LABEL, FACTS_SUMMARY_LABEL  # noqa: E402
 from contracts.releases import latest_release, supported_releases  # noqa: E402
 from ui import runtime  # noqa: E402
 from ui.presenter import (  # noqa: E402
@@ -210,12 +210,11 @@ def draw_claim(result: dict[str, Any]) -> None:
             st.warning(md_escape(sentence))
         draw_unavailable("Claim")
     if result.get("narrative"):
-        st.markdown("**In short (AI summary)**")
+        st.markdown(f"**{AI_SUMMARY_LABEL}**")
         st.markdown(format_answer(result["narrative"]))
-    elif result.get("status") == "narrative_withheld":
-        st.caption(NARRATIVE_WITHHELD_MESSAGE)
-    else:
-        st.info("No AI wording was added, because it did not pass the checks.")
+    elif result.get("summary"):
+        st.markdown(f"**{FACTS_SUMMARY_LABEL}**")
+        st.markdown(md_escape(result["summary"]))
     with st.expander("Original text from the claim"):
         for label, field in (
             ("Loss description", "lossDescription"),
