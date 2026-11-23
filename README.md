@@ -66,6 +66,12 @@ These differences come from the trainer's version notes. On a release that lacks
    | `MOCK_CLIENT_SECRET` | The client secret for the mock API. Choose any value. |
    | `APPROVAL_SECRET` | A secret used to sign approvals. At least 16 characters. |
    | `OPENAI_VECTOR_STORE_ID` | Optional. Normally leave it empty: the next step saves the store's ID for you. |
+   | `LANGSMITH_TRACING` | Optional. Set it to `true` to show the agent's steps in LangSmith. Leave the line commented out to keep tracing off. |
+   | `LANGSMITH_API_KEY` | Optional. Your LangSmith key, only if you turn tracing on. |
+   | `LANGSMITH_PROJECT` | Optional. The LangSmith project the traces go to, for example `gw-integration-assistant`. |
+   | `LANGSMITH_ENDPOINT` | Optional. For a LangSmith account on the EU site use `https://eu.api.smith.langchain.com`. Leave it out for the US site. |
+
+   Tracing is off by default. If you turn it on, the prompts, claims and documents are sent to LangSmith, so only use it with the course's fictional data.
 
 3. Create the document store in OpenAI. Run this once:
 

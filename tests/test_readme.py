@@ -79,7 +79,8 @@ def test_the_variables_explained_are_exactly_the_ones_in_the_example_env_file(
     text: str,
 ) -> None:
     example = (ROOT / ".env.example").read_text(encoding="utf-8")
-    in_example = set(re.findall(r"^([A-Z][A-Z0-9_]*)=", example, flags=re.M))
+    # optional settings are listed as commented-out lines ("# NAME="), which count as documented names
+    in_example = set(re.findall(r"^#?\s?([A-Z][A-Z0-9_]*)=", example, flags=re.M))
     explained = set(re.findall(r"^\s*\| `([A-Z][A-Z0-9_]*)` \|", text, flags=re.M))
     assert in_example and explained == in_example
 

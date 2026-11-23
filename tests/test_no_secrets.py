@@ -1,7 +1,8 @@
 """A guard: no API key may ever be saved in the project's files.
 
 It scans every text file in the project, except ``.env`` itself (which is git-ignored and never read
-here), for anything shaped like an OpenAI key. It reports file names only, never the matching text.
+here), for anything shaped like an OpenAI key or a LangSmith key. It reports file names only, never the
+matching text.
 """
 
 import re
@@ -31,9 +32,14 @@ TEXT_SUFFIXES = {
     ".ini",
     ".example",
 }
-# The shapes OpenAI keys take (sk-..., sk-proj-..., and so on), and a variable set to a real-looking value.
-KEY_SHAPE = re.compile(r"sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}")
-ASSIGNED_KEY = re.compile(r"OPENAI_API_KEY\s*=\s*['\"]?[A-Za-z0-9_-]{16,}")
+# The shapes OpenAI keys take (sk-..., sk-proj-..., and so on), the shapes LangSmith keys take
+# (lsv2_pt_... personal tokens and lsv2_sk_... service keys), and a variable set to a real-looking value.
+KEY_SHAPE = re.compile(
+    r"sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}|lsv2_(?:pt|sk)_[A-Za-z0-9_]{16,}"
+)
+ASSIGNED_KEY = re.compile(
+    r"(?:OPENAI_API_KEY|LANGSMITH_API_KEY|LANGCHAIN_API_KEY)[ \t]*=[ \t]*['\"]?[A-Za-z0-9_-]{16,}"
+)
 
 
 def project_files(root: Path):
@@ -108,24 +114,96 @@ def test_the_example_env_file_is_scanned_and_must_hold_names_only(
     assert find_secrets(tmp_path) == [".env.example"]
 
 
-# The only settings that may show a value in .env.example: a choice between fixed words, not a secret.
-NON_SECRET_SETTINGS = {"RETRIEVAL_BACKEND": {"", "local", "openai"}}
+# The only settings that may show a value in .env.example: a name or a web address, not a secret.
+NON_SECRET_SETTINGS = {
+    "LANGSMITH_TRACING": {"", "true", "false"},
+    "LANGSMITH_PROJECT": {"", "gw-integration-assistant"},
+    "LANGSMITH_ENDPOINT": {
+        "",
+        "https://eu.api.smith.langchain.com",
+        "https://api.smith.langchain.com",
+    },
+}
+
+
+def example_settings() -> list[tuple[str, str, bool]]:
+    """Every setting in .env.example as (name, value, commented out)."""
+    found = []
+    for line in (ROOT / ".env.example").read_text(encoding="utf-8").splitlines():
+        text = line.strip()
+        commented = text.startswith("#")
+        match = re.match(r"^#?\s?([A-Z][A-Z0-9_]*)=(.*)$", text)
+        if match:
+            found.append((match[1], match[2], commented))
+    return found
 
 
 def test_the_real_env_example_has_names_only() -> None:
-    """The committed template lists the variables with no values at all."""
-    lines = [
-        line
-        for line in (ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    assert lines
-    for line in lines:
-        name, _, value = line.partition("=")
+    """The committed template lists the variables with no secret values at all."""
+    settings = example_settings()
+    assert settings
+    for name, value, _ in settings:
         allowed = NON_SECRET_SETTINGS.get(name, {""})
-        assert name.isupper() and value in allowed, (
-            f"{name} must have no value in .env.example"
-        )
+        assert value in allowed, f"{name} must have no value in .env.example"
+
+
+def test_the_four_langsmith_settings_are_documented_in_the_example() -> None:
+    names = {name for name, _, _ in example_settings()}
+    assert {
+        "LANGSMITH_TRACING",
+        "LANGSMITH_API_KEY",
+        "LANGSMITH_PROJECT",
+        "LANGSMITH_ENDPOINT",
+    } <= names
+
+
+def test_tracing_is_off_by_default_so_copying_the_example_sends_nothing() -> None:
+    """Every LangSmith line in the template is commented out, and the key has no value."""
+    langsmith = [s for s in example_settings() if s[0].startswith("LANGSMITH_")]
+    assert langsmith and all(commented for _, _, commented in langsmith)
+    assert all(
+        value == "" for name, value, _ in langsmith if name == "LANGSMITH_API_KEY"
+    )
+
+
+@pytest.mark.parametrize("kind", ["pt", "sk"])
+def test_a_langsmith_key_is_detected(tmp_path: Path, kind: str) -> None:
+    """Personal tokens (lsv2_pt_) and service keys (lsv2_sk_) are caught, and only the path is reported."""
+    fake = (
+        "lsv2_" + kind + "_" + "a1B2c3D4" * 5
+    )  # built at run time: no key-shaped literal in this file
+    (tmp_path / "notes.md").write_text(f"tracing key {fake}", encoding="utf-8")
+    (tmp_path / "clean.md").write_text("lsv2_pt_ is only a prefix", encoding="utf-8")
+    assert find_secrets(tmp_path) == ["notes.md"]
+
+
+@pytest.mark.parametrize("name", ["LANGSMITH_API_KEY", "LANGCHAIN_API_KEY"])
+def test_a_langsmith_variable_assigned_a_real_looking_value_is_detected(
+    tmp_path: Path, name: str
+) -> None:
+    (tmp_path / "README.md").write_text(f"{name}=" + "q" * 30, encoding="utf-8")
+    assert find_secrets(tmp_path) == ["README.md"]
+
+
+def test_an_empty_key_followed_by_a_long_setting_name_on_the_next_line_is_not_flagged(
+    tmp_path: Path,
+) -> None:
+    """The check only looks along the same line, so the next line's name is never mistaken for a value."""
+    (tmp_path / ".env.example").write_text(
+        "OPENAI_API_KEY=\nMOCK_CLIENT_SECRET=\nLANGSMITH_API_KEY=\nLANGSMITH_PROJECT=\n",
+        encoding="utf-8",
+    )
+    assert find_secrets(tmp_path) == []
+
+
+def test_an_empty_langsmith_setting_in_the_example_is_not_flagged(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / ".env.example").write_text(
+        "# LANGSMITH_API_KEY=\nLANGSMITH_PROJECT=gw-integration-assistant\n",
+        encoding="utf-8",
+    )
+    assert find_secrets(tmp_path) == []
 
 
 def test_gitignore_keeps_the_private_env_file_out_of_git() -> None:
