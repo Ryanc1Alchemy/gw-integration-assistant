@@ -25,6 +25,9 @@ from assistant.claims import AI_SUMMARY_LABEL, FACTS_SUMMARY_LABEL  # noqa: E402
 from contracts.releases import latest_release, supported_releases  # noqa: E402
 from ui import runtime  # noqa: E402
 from ui.presenter import (  # noqa: E402
+    DRAFT_JSON_CAPTION,
+    RETURNED_CAPTION,
+    claim_id_of,
     format_answer,
     friendly_error,
     md_escape,
@@ -35,6 +38,8 @@ from ui.presenter import (  # noqa: E402
     quote_markdown,
     release_badge,
     repeatable_entry_id,
+    sent_caption,
+    shown_json,
     source_markdown,
     superscript,
     unavailable_caption,
@@ -260,6 +265,10 @@ def draw_draft(entry: dict[str, Any]) -> None:
         if result.get("idempotency_key"):
             with st.expander("Technical details"):
                 st.caption(f"Idempotency-Key: `{result['idempotency_key']}`")
+                sent, _ = shown_json(result)
+                if sent is not None:
+                    st.caption(DRAFT_JSON_CAPTION)
+                    st.json(sent)  # data, never rendered as markdown or HTML
         if entry["state"] == "active" and entry["waiting"]:
             approve_col, reject_col, _ = st.columns([1, 1, 3])
             approve_col.button(
@@ -294,6 +303,17 @@ def draw_created(entry: dict[str, Any], repeatable: bool) -> None:
         draw_unavailable("Activity")
         for warning in result.get("validation", {}).get("warnings", []):
             st.warning(md_escape(f"{warning['field']}: {warning['message']}"))
+        sent, returned = shown_json(result)
+        with st.expander("Show the JSON"):
+            if claim_id_of(result):
+                st.caption(sent_caption(claim_id_of(result)))
+            if result.get("idempotency_key"):
+                st.caption(f"Idempotency-Key: `{result['idempotency_key']}`")
+            if sent is not None:
+                st.json(sent)
+            st.caption(RETURNED_CAPTION)
+            if returned is not None:
+                st.json(returned)
         if repeatable:
             st.button(
                 "Approve again",

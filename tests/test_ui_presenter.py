@@ -8,10 +8,14 @@ from ui.presenter import (
     AI_ERROR,
     AI_KEY_ERROR,
     AI_LIMIT_ERROR,
+    DRAFT_JSON_CAPTION,
     GENERIC_ERROR,
+    RETURNED_CAPTION,
     SEARCH_UNAVAILABLE,
     SLOW_ERROR,
+    activity_path,
     cite_marks,
+    claim_id_of,
     format_answer,
     friendly_error,
     md_escape,
@@ -22,6 +26,8 @@ from ui.presenter import (
     quote_markdown,
     release_badge,
     repeatable_entry_id,
+    sent_caption,
+    shown_json,
     source_markdown,
     superscript,
 )
@@ -437,3 +443,85 @@ def test_the_caption_lists_the_fields_a_release_lacks_and_is_empty_when_it_has_a
     )
     for release in ("Kufri 2023.1", "Kufri 2023.2"):  # never names a release at all
         assert "Kufri" not in (unavailable_caption("Claim", release) or "")
+
+
+# ---- the activity JSON the cards can show -------------------------------------------------------------
+
+
+def test_the_activity_path_is_built_from_the_claim_id() -> None:
+    assert activity_path("CLM-2024-001") == "/claims/CLM-2024-001/activities"
+
+
+@pytest.mark.parametrize(
+    "claim_id",
+    ["CLM-2024-001", "a/b", "../x", "x y", "CLM 1?x=1#f", "\u00e9", "a%2Fb", "x" * 40],
+)
+def test_the_activity_path_is_the_one_the_mcp_server_calls(claim_id: str) -> None:
+    """The page shows what was really called: it must always equal the server's own path."""
+    from mcp_server.server import _claim_path
+
+    assert activity_path(claim_id) == f"{_claim_path(claim_id)}/activities"
+
+
+def test_an_awkward_claim_id_cannot_change_the_path() -> None:
+    path = activity_path("../../admin?x=1#frag")
+    assert path.count("/") == 3  # /claims/<one piece>/activities
+    assert "?" not in path and "#" not in path
+
+
+def test_the_sent_caption_names_the_post_and_the_path() -> None:
+    assert (
+        sent_caption("CLM-2024-001")
+        == "Sent to the API: POST /claims/CLM-2024-001/activities"
+    )
+
+
+def test_the_sent_caption_is_safe_markdown() -> None:
+    caption = sent_caption("a_b~c*d")
+    assert (
+        "a\\_b\\~c%2Ad" in caption
+    )  # the underscore and tilde are escaped, the star is encoded
+
+
+def test_the_claim_id_comes_from_the_activity_then_the_draft() -> None:
+    assert claim_id_of({"activity": {"claimId": "A"}, "draft": {"claimId": "B"}}) == "A"
+    assert claim_id_of({"draft": {"claimId": "B"}}) == "B"
+    assert claim_id_of({"activity": "not a dict", "draft": {"claimId": "C"}}) == "C"
+    assert claim_id_of({"activity": {}, "draft": {}}) == ""
+    assert claim_id_of({}) == ""
+
+
+def test_the_two_captions_are_exactly_the_agreed_wording() -> None:
+    assert DRAFT_JSON_CAPTION == "The JSON that will be checked and sent"
+    assert RETURNED_CAPTION == "Returned by the API: 201 Created"
+
+
+def test_the_returned_caption_is_true_the_mock_api_answers_a_create_with_201(
+    client,
+) -> None:
+    from tests.helpers import login
+
+    body = {
+        "claimId": "CLM-2024-001",
+        "subject": "s",
+        "activityType": "followup",
+        "dueDate": "2026-11-20",
+    }
+    headers = login(client) | {"Idempotency-Key": "json-view-1"}
+    reply = client.post(activity_path("CLM-2024-001"), json=body, headers=headers)
+    assert reply.status_code == 201
+    assert RETURNED_CAPTION.endswith(f"{reply.status_code} Created")
+
+
+def test_the_shown_json_is_a_copy_so_showing_it_never_changes_the_result() -> None:
+    result = {"draft": {"claimId": "X", "n": [1]}, "activity": {"activityId": "A"}}
+    sent, returned = shown_json(result)
+    assert sent == result["draft"] and returned == result["activity"]
+    assert sent is not result["draft"] and sent["n"] is not result["draft"]["n"]
+    sent["claimId"] = "changed"
+    assert result["draft"]["claimId"] == "X"
+
+
+def test_missing_or_odd_json_is_none_not_an_error() -> None:
+    assert shown_json({}) == (None, None)
+    assert shown_json({"draft": "text", "activity": ["list"]}) == (None, None)

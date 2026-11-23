@@ -3,13 +3,15 @@
 Nothing here imports Streamlit, so every rule is tested without a browser: the release badge, merging
 repeated source lines, escaping text so a claim or a model never changes how the page renders (only
 bullets, bold and code get through), tables, superscript source numbers, the quick-start examples, and
-the plain messages shown when something goes wrong.
+the plain messages shown when something goes wrong, and the captions and JSON the cards show.
 """
 
+import copy
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, Literal
+from urllib.parse import quote
 
 from contracts.releases import unavailable_fields
 
@@ -340,3 +342,47 @@ def quote_markdown(text: str) -> str:
         i += 1
     flush()
     return "\n\n".join(out)
+
+
+# ---- the activity JSON the cards can show -----------------------------------------------------------
+
+DRAFT_JSON_CAPTION = "The JSON that will be checked and sent"
+# The mock API answers a successful create with 201 (a test keeps this caption true), and the created
+# card is only drawn after a successful create.
+RETURNED_CAPTION = "Returned by the API: 201 Created"
+
+
+def activity_path(claim_id: str) -> str:
+    """The path an activity is created at, with the claim ID encoded so it cannot change the path.
+
+    The MCP server builds the same path (a test keeps the two equal), so the page shows what was really called.
+    """
+    return f"/claims/{quote(str(claim_id), safe='')}/activities"
+
+
+def sent_caption(claim_id: str) -> str:
+    """The caption above the JSON that was sent, as safe Markdown."""
+    return md_escape(f"Sent to the API: POST {activity_path(claim_id)}")
+
+
+def claim_id_of(result: dict[str, Any]) -> str:
+    """The claim an activity belongs to: the one the API returned, else the one in the approved draft."""
+    for part in (result.get("activity"), result.get("draft")):
+        if isinstance(part, dict) and part.get("claimId"):
+            return str(part["claimId"])
+    return ""
+
+
+def shown_json(
+    result: dict[str, Any],
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """The two JSON objects a card shows: the draft that is checked and sent, and what the API returned.
+
+    They are copies, so showing them can never change the result. Neither is filtered here: the draft step
+    and the API have already left out every field the selected release lacks.
+    """
+    draft, activity = result.get("draft"), result.get("activity")
+    return (
+        copy.deepcopy(draft) if isinstance(draft, dict) else None,
+        copy.deepcopy(activity) if isinstance(activity, dict) else None,
+    )
