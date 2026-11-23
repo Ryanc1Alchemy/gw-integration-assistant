@@ -16,10 +16,15 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from fastmcp import Client
+from langchain_core.messages import HumanMessage
+from langgraph.types import Command
 
 from assistant.activities import created_rows, render_created
 from assistant.claims import claim_facts, narrative_fields
+from assistant.graph import build_graph
+from assistant.mcp_activities import McpActivityChecker
 from assistant.mcp_claims import McpClaimSource
+from assistant.mcp_creator import McpActivityCreator
 from contracts.releases import (
     FEATURE_INTRODUCED_IN,
     FIELD_FEATURES,
@@ -33,6 +38,9 @@ from data_pack.loaders import DATA_DIR, component_schema, load_json
 from mcp_server.mock_client import MockApiClient
 from mcp_server.server import build_server
 from tests.helpers import CLIENT_ID, CLIENT_SECRET, FakeClock, login
+from tests.test_activity_draft import REQUEST, create_label, make_draft
+from tests.test_agent_routing import FakeChatModel, FakeRetriever
+from ui.presenter import claim_id_of, sent_caption, shown_json
 
 ROOT = Path(__file__).resolve().parents[1]
 RAW_CLAIMS: list[dict[str, Any]] = load_json(DATA_DIR / "claims.json")
@@ -406,3 +414,61 @@ def test_golden_g18_there_is_no_priority_field_on_2023_1(
     assert response.status_code == case["expect"]["http_status"]
     for name in case["expect"]["fields_absent"]:
         assert name not in response.json()
+
+
+# ---- the activity JSON the page shows (the draft that is sent, and what the API returned) -------------
+
+APPROVAL_SECRET = "json-view-approval-secret-123456"
+
+
+@pytest.mark.parametrize("release", RELEASES)
+async def test_the_json_the_page_shows_has_no_field_the_release_lacks(
+    app: FastAPI, release: str
+) -> None:
+    """Through the real chain (graph, MCP tools, mock API): only the model is scripted.
+
+    The page shows the draft and the returned activity as JSON without filtering them itself, so this proves
+    that what reaches it already holds nothing the release lacks, and still holds what the release has.
+    """
+    from datetime import UTC, date, datetime
+
+    now = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
+    api = MockApiClient(TestClient(app), CLIENT_ID, CLIENT_SECRET)
+    mcp = Client(build_server(api, clock=lambda: now, approval_secret=APPROVAL_SECRET))
+    graph = build_graph(
+        FakeChatModel(create_label(), make_draft(priority="high")),
+        FakeRetriever(),
+        McpClaimSource(mcp),
+        McpActivityChecker(mcp),
+        McpActivityCreator(mcp, APPROVAL_SECRET, clock=lambda: now),
+        today=lambda: date(2026, 11, 1),
+    )
+    config = {"configurable": {"thread_id": f"json-{release}"}}
+    asked = REQUEST + ", high priority"
+    drafted = await graph.ainvoke(
+        {
+            "messages": [HumanMessage(asked)],
+            "product": "Guidewire ClaimCenter",
+            "release": release,
+        },
+        config,
+    )
+    created = (await graph.ainvoke(Command(resume="approve"), config))["result"]
+    assert created["status"] == "created", created["message"]
+
+    draft_json, _ = shown_json(drafted["result"])  # on the draft card
+    sent, returned = shown_json(created)  # on the created card
+    assert draft_json == sent  # what was shown before approval is what was sent
+    assert returned is not None and sent is not None
+    for field in MISSING["ActivityCreate"][release]:
+        assert field not in json.dumps(sent), (field, release)
+    for field in MISSING["Activity"][release]:
+        assert field not in json.dumps(returned), (field, release)
+    if "priority" in MISSING["Activity"][release]:
+        assert "priority" not in sent and "priority" not in returned
+    else:  # the release has the field, so it is still there
+        assert sent["priority"] == "high" and returned["priority"] == "high"
+    assert claim_id_of(created) == "CLM-2024-001"
+    assert sent_caption(claim_id_of(created)).endswith(
+        "/claims/CLM-2024-001/activities"
+    )

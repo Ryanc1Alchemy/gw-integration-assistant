@@ -5,6 +5,7 @@ and a fake creator, so nothing touches OpenAI, the MCP server or the mock API. A
 test_mcp_creator.py covers the real tools end to end.
 """
 
+import json
 import re
 from datetime import date
 from pathlib import Path
@@ -24,7 +25,7 @@ from tests.test_agent_doc_qa import QUESTION, draft
 from tests.test_agent_routing import FakeChatModel, FakeChecker, FakeCreator, label
 from tests.test_claim_summary import GOOD, FakeClaimSource, narrative
 from ui import runtime
-from ui.presenter import GENERIC_ERROR
+from ui.presenter import DRAFT_JSON_CAPTION, GENERIC_ERROR, RETURNED_CAPTION
 
 APP = str(Path(__file__).resolve().parents[1] / "ui" / "app.py")
 PRODUCT = "Guidewire ClaimCenter"
@@ -818,3 +819,125 @@ def test_the_claim_card_has_no_developer_caption_above_the_facts(launch) -> None
     say(app, "Summarise claim CLM-2024-001")
     assert not app.exception
     assert "Facts written by code" not in page_text(app)
+
+
+# ---- the activity JSON: what was checked, sent and returned --------------------------------------------
+
+
+def shown_json_values(block: Any) -> list[Any]:
+    """The JSON objects shown inside a page or an expander, parsed back into data, in order."""
+    return [json.loads(element.value) for element in block.json]
+
+
+def expander(app: AppTest, label: str) -> Any:
+    found = [e for e in app.expander if e.label == label]
+    assert len(found) == 1, (label, [e.label for e in app.expander])
+    return found[0]
+
+
+def test_the_draft_card_shows_its_json_inside_the_collapsed_technical_details(
+    launch,
+) -> None:
+    app, _, _, creator = launch(create_label(), make_draft())
+    say(app, REQUEST)
+    assert not app.exception
+    details = expander(app, "Technical details")
+    assert not details.proto.expanded  # collapsed until someone opens it
+    captions = [str(c.value) for c in details.caption]
+    assert captions[0].startswith("Idempotency-Key: ")
+    assert captions[1] == DRAFT_JSON_CAPTION  # the JSON comes below the key
+    [sent] = shown_json_values(details)
+    assert sent["claimId"] == "CLM-2024-001" and sent["dueDate"] == "2026-11-20"
+    assert creator.calls == []  # looking at the JSON creates nothing
+
+
+def test_the_json_on_the_draft_is_the_body_the_creator_receives_after_approval(
+    launch,
+) -> None:
+    app, _, _, creator = launch(create_label(), make_draft())
+    say(app, REQUEST)
+    [before] = shown_json_values(expander(app, "Technical details"))
+    buttons(app, "Approve")[0].click().run()
+    assert (
+        creator.calls[0][2] == before
+    )  # exactly what was shown is exactly what was sent
+
+
+def test_a_draft_card_has_no_show_the_json_expander(launch) -> None:
+    app, *_ = launch(create_label(), make_draft())
+    say(app, REQUEST)
+    assert [e.label for e in app.expander] == ["Technical details"]
+
+
+def test_the_created_card_has_a_collapsed_show_the_json_with_what_was_sent_and_returned(
+    launch,
+) -> None:
+    app, _, _, creator = launch(create_label(), make_draft())
+    say(app, REQUEST)
+    buttons(app, "Approve")[0].click().run()
+    assert not app.exception
+    assert [e.label for e in app.expander] == ["Technical details", "Show the JSON"]
+    assert all(not e.proto.expanded for e in app.expander)  # both stay collapsed
+    body, key = creator.calls[0][2], creator.calls[0][3]
+    box = expander(app, "Show the JSON")
+    captions = [str(c.value) for c in box.caption]
+    assert captions == [
+        "Sent to the API: POST /claims/CLM-2024-001/activities",
+        f"Idempotency-Key: `{key}`",
+        RETURNED_CAPTION,
+    ]
+    sent, returned = shown_json_values(box)
+    assert sent == body  # the approved body, exactly
+    assert returned["activityId"] == "ACT-TEST-0001"
+    assert returned["claimId"] == body["claimId"]
+
+
+def test_the_path_uses_the_claim_of_the_created_activity(launch) -> None:
+    creator = FakeCreator(
+        CreationResult("created", {"activityId": "ACT-9", "claimId": "CLM-2024-003"})
+    )
+    app, *_ = launch(create_label(), make_draft(), creator=creator)
+    say(app, REQUEST)
+    buttons(app, "Approve")[0].click().run()
+    captions = [str(c.value) for c in expander(app, "Show the JSON").caption]
+    assert captions[0] == "Sent to the API: POST /claims/CLM-2024-003/activities"
+
+
+def test_json_values_are_shown_as_data_never_as_markdown_or_html(launch) -> None:
+    nasty = "**bold** <b>x</b> [link](http://example.test) `code` $$x$$"
+    creator = FakeCreator(
+        CreationResult(
+            "created",
+            {"activityId": "ACT-1", "claimId": "CLM-2024-001", "subject": nasty},
+        )
+    )
+    app, *_ = launch(create_label(), make_draft(), creator=creator)
+    say(app, REQUEST)
+    buttons(app, "Approve")[0].click().run()
+    assert not app.exception
+    [*_, returned] = shown_json_values(app)
+    assert returned["subject"] == nasty  # the JSON holds the text exactly as it came
+    rendered = [*app.markdown, *app.caption]
+    assert [
+        e for e in rendered if nasty in str(e.value)
+    ] == []  # and nothing renders it raw
+
+
+def test_approving_again_keeps_one_show_the_json_and_makes_no_second_activity(
+    launch,
+) -> None:
+    from mock_api.activities import DUPLICATE_MESSAGE
+
+    creator = FakeCreator(  # the real API answers a repeat with a duplicate refusal, not a second activity
+        CreationResult("created", {"activityId": "ACT-1", "claimId": "CLM-2024-001"}),
+        CreationResult("duplicate", message=DUPLICATE_MESSAGE),
+    )
+    app, *_ = launch(create_label(), make_draft(), creator=creator)
+    say(app, REQUEST)
+    buttons(app, "Approve")[0].click().run()
+    buttons(app, "Approve again")[0].click().run()
+    assert not app.exception
+    assert len(creator.calls) == 2  # the same approved draft was sent again
+    assert [e.label for e in app.expander].count(
+        "Show the JSON"
+    ) == 1  # still one created card
