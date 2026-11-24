@@ -26,6 +26,7 @@ from ui.presenter import (
     quote_markdown,
     release_badge,
     repeatable_entry_id,
+    repeats_last_outcome,
     sent_caption,
     shown_json,
     source_markdown,
@@ -248,6 +249,75 @@ def test_a_newer_user_message_ends_the_chance_to_approve_the_old_card_again() ->
 def test_nothing_to_repeat_when_nothing_was_created() -> None:
     assert repeatable_entry_id([]) == -1
     assert repeatable_entry_id([user(1), other(2, "rejected")]) == -1
+
+
+# ---- the same refusal is shown once -----------------------------------------------------------------
+
+REFUSAL = {
+    "route": "create_activity",
+    "status": "duplicate",
+    "message": "Nothing new was created. This activity has already been created.",
+}
+
+
+def refusal(entry_id: int, message: str = REFUSAL["message"]) -> dict:
+    return {
+        "id": entry_id,
+        "role": "assistant",
+        "result": {**REFUSAL, "message": message},
+        "waiting": None,
+        "error": None,
+    }
+
+
+def test_a_refusal_that_says_what_the_newest_box_says_is_not_shown_again() -> None:
+    history = [user(1), created(2), refusal(3)]
+    assert repeats_last_outcome(history, dict(REFUSAL), None)
+
+
+def test_a_different_message_status_or_route_is_shown() -> None:
+    history = [user(1), created(2), refusal(3)]
+    assert not repeats_last_outcome(history, {**REFUSAL, "message": "Another."}, None)
+    assert not repeats_last_outcome(
+        history, {**REFUSAL, "status": "create_failed"}, None
+    )
+    assert not repeats_last_outcome(
+        history, {**REFUSAL, "route": "claim_summary"}, None
+    )
+
+
+def test_the_first_refusal_after_the_created_card_is_shown() -> None:
+    assert not repeats_last_outcome([user(1), created(2)], dict(REFUSAL), None)
+
+
+def test_an_empty_history_or_a_newer_user_message_always_shows_the_outcome() -> None:
+    assert not repeats_last_outcome([], dict(REFUSAL), None)
+    assert not repeats_last_outcome([refusal(1), user(2)], dict(REFUSAL), None)
+
+
+def test_only_an_assistant_entry_can_be_repeated_even_if_a_user_entry_looks_the_same() -> (
+    None
+):
+    lookalike = {**user(2), "result": dict(REFUSAL), "waiting": None, "error": None}
+    assert not repeats_last_outcome([refusal(1), lookalike], dict(REFUSAL), None)
+
+
+def test_a_card_that_is_waiting_for_a_decision_is_never_treated_as_a_repeat() -> None:
+    waiting = {**refusal(3), "waiting": {"card": "x"}}
+    assert not repeats_last_outcome([user(1), waiting], dict(REFUSAL), None)
+
+
+def test_the_same_error_twice_is_shown_once_and_a_different_one_is_shown() -> None:
+    err = {
+        "id": 3,
+        "role": "assistant",
+        "result": None,
+        "waiting": None,
+        "error": "Boom.",
+    }
+    assert repeats_last_outcome([user(1), err], None, "Boom.")
+    assert not repeats_last_outcome([user(1), err], None, "Different.")
+    assert not repeats_last_outcome([user(1), err], dict(REFUSAL), None)
 
 
 # ---- raised source numbers --------------------------------------------------------------------
