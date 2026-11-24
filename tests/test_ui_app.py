@@ -356,6 +356,83 @@ def test_approve_again_shows_the_plain_duplicate_message_and_stays_available(
     assert creator.calls[0] == creator.calls[1] == creator.calls[2]  # one reference
 
 
+def test_clicking_approve_again_many_times_shows_the_refusal_once_but_sends_every_time(
+    launch,
+) -> None:
+    from mock_api.activities import DUPLICATE_MESSAGE
+
+    duplicate = CreationResult("duplicate", message=DUPLICATE_MESSAGE)
+    creator = FakeCreator(
+        CreationResult("created", {"activityId": "ACT-1", "claimId": "CLM-2024-001"}),
+        duplicate,
+        duplicate,
+        duplicate,
+        duplicate,
+    )
+    app, *_ = launch(create_label(), make_draft(), creator=creator)
+    say(app, REQUEST)
+    buttons(app, "Approve")[0].click().run()
+    for _ in range(4):
+        buttons(app, "Approve again")[0].click().run()
+        assert not app.exception
+    assert page_text(app).count("Nothing new was created") == 1  # one box, not four
+    assert len(creator.calls) == 5  # one create, then every click reached the API
+    assert (
+        len({str(call) for call in creator.calls}) == 1
+    )  # always the same approved draft and key
+    assert len(buttons(app, "Approve again")) == 1  # the button is still there
+
+
+def test_a_different_answer_to_approve_again_is_still_shown(launch) -> None:
+    from mock_api.activities import DUPLICATE_MESSAGE
+
+    duplicate = CreationResult("duplicate", message=DUPLICATE_MESSAGE)
+    creator = FakeCreator(
+        CreationResult("created", {"activityId": "ACT-1", "claimId": "CLM-2024-001"}),
+        duplicate,
+        duplicate,
+        CreationResult("failed", message="The API did not answer."),
+    )
+    app, *_ = launch(create_label(), make_draft(), creator=creator)
+    say(app, REQUEST)
+    buttons(app, "Approve")[0].click().run()
+    buttons(app, "Approve again")[0].click().run()
+    shown = len(app.chat_message)
+    buttons(app, "Approve again")[0].click().run()
+    assert len(app.chat_message) == shown  # same refusal: no new box
+    buttons(app, "Approve again")[0].click().run()
+    assert len(app.chat_message) == shown + 1  # a different answer is added
+
+
+def test_a_new_draft_after_a_refusal_gets_its_own_boxes(launch) -> None:
+    from mock_api.activities import DUPLICATE_MESSAGE
+
+    duplicate = CreationResult("duplicate", message=DUPLICATE_MESSAGE)
+    creator = FakeCreator(  # two activities, each refused when repeated
+        CreationResult("created", {"activityId": "ACT-1", "claimId": "CLM-2024-001"}),
+        duplicate,
+        CreationResult("created", {"activityId": "ACT-2", "claimId": "CLM-2024-001"}),
+        duplicate,
+    )
+    app, *_ = launch(
+        create_label(),
+        make_draft(),
+        create_label(),
+        make_draft(),
+        reports=(VALID, VALID),
+        creator=creator,
+    )
+    say(app, REQUEST)
+    buttons(app, "Approve")[0].click().run()
+    buttons(app, "Approve again")[0].click().run()
+    say(app, REQUEST)  # a new request starts a new draft
+    assert len(buttons(app, "Approve")) == 1 and len(buttons(app, "Reject")) == 1
+    buttons(app, "Approve")[0].click().run()
+    buttons(app, "Approve again")[0].click().run()
+    assert not app.exception
+    assert page_text(app).count("Nothing new was created") == 2  # one for each activity
+
+
 def test_rejecting_writes_nothing_and_says_so(launch) -> None:
     app, _, _, creator = launch(create_label(), make_draft())
     say(app, REQUEST)

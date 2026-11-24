@@ -208,6 +208,35 @@ def repeatable_entry_id(history: list[dict[str, Any]]) -> int:
     return -1
 
 
+def _says(result: dict[str, Any] | None, error: str | None) -> tuple[str, ...]:
+    """What an outcome tells the reader: its route, status and message, or its error text."""
+    if error:
+        return ("error", error)
+    result = result or {}
+    return (
+        str(result.get("route")),
+        str(result.get("status")),
+        str(result.get("message")),
+    )
+
+
+def repeats_last_outcome(
+    history: list[dict[str, Any]], result: dict[str, Any] | None, error: str | None
+) -> bool:
+    """Whether this outcome says exactly what the newest chat entry already says.
+
+    Used for "Approve again": the API refuses every repeat with the same message, so a second box with
+    the same words adds nothing. The repeat is still sent each time; only the extra box is left out.
+    A newer message from the user, or a different answer, is always shown.
+    """
+    if not history or history[-1]["role"] != "assistant":
+        return False
+    last = history[-1]
+    if last.get("waiting"):
+        return False
+    return _says(result, error) == _says(last.get("result"), last.get("error"))
+
+
 def _inline(text: str) -> str:
     """One line of text with only bold and code kept; everything else is escaped."""
     out = []

@@ -43,6 +43,7 @@ from ui.presenter import (  # noqa: E402
     quote_markdown,
     release_badge,
     repeatable_entry_id,
+    repeats_last_outcome,
     sent_caption,
     shown_json,
     source_markdown,
@@ -163,7 +164,13 @@ def reject(entry_id: int) -> None:
 
 
 def repeat() -> None:
-    _add_outcome(get_services().repeat(st.session_state.thread_id))
+    """Send the approved draft again. The repeat always goes to the API; a refusal that says what the
+    newest box already says is not shown a second time."""
+    outcome = get_services().repeat(st.session_state.thread_id)
+    if not repeats_last_outcome(
+        st.session_state.history, outcome.result, outcome.error
+    ):
+        _add_outcome(outcome)
 
 
 # ---- drawing ----------------------------------------------------------------------------------
