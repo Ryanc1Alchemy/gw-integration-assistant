@@ -217,8 +217,10 @@ def test_a_draft_that_never_reaches_approval_fails_the_case(
 ) -> None:
     bad = lambda case: FakeChatModel(  # noqa: E731
         label("create_activity", "CLM-2024-001"),
-        make_draft(dueDate="2020-01-01"),
-        make_draft(dueDate="2020-01-01"),
+        make_draft(
+            notes="The total is 99999 EUR."
+        ),  # an invented number: never accepted
+        make_draft(notes="The total is 99999 EUR."),
     )
     outcome = outcome_for(BY_ID["G12"], retriever, bad)
     assert outcome.status == "FAIL" and "no draft was ready" in outcome.reason

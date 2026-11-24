@@ -221,7 +221,8 @@ async def test_end_to_end_a_past_date_is_caught_by_the_real_rules_and_redrafted(
 ) -> None:
     state, model = await run_route(
         app,
-        "Create a follow-up on CLM-2024-001 to request the repair estimate by 20 November 2026",
+        # "next week" is not a date that code can work out, so the model's own (past) date reaches the rules
+        "Create a follow-up on CLM-2024-001 to request the repair estimate by next week",
         CLAIM,
         make_draft(dueDate="2026-10-01"),
         make_draft(),

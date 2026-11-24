@@ -30,6 +30,7 @@ RELEASE = "Kufri 2024.1"
 TODAY = date(2026, 11, 16)
 REQUEST = "Create a follow-up on CLM-2024-001 to request the repair estimate by 20 November 2026"
 CLOSED_REQUEST = "Create a follow-up on CLM-2024-002 to request the settlement letter"
+CLAIM_ONLY_REQUEST = "Add a follow-up to CLM-2024-001 to chase the police report"
 
 VALID = ValidationReport("checked", valid=True)
 
@@ -99,7 +100,8 @@ async def test_a_valid_draft_is_shown_as_ready_for_approval_and_nothing_is_creat
     message = result["message"]
     assert message.startswith("Draft activity (not created yet):")
     assert (
-        "- Due date: 20/11/2026" in message and "Nothing has been created." in message
+        "- Due date: Fri 20/11/2026" in message
+        and "Nothing has been created." in message
     )
     assert state["messages"][-1].content == message
     assert isinstance(state["messages"][-1], AIMessage)
@@ -407,7 +409,7 @@ async def test_a_clean_first_draft_with_a_date_has_no_notes() -> None:
 
 
 async def test_a_missing_due_date_is_pointed_out_on_the_card() -> None:
-    """Live finding: with no date given the model chose one without saying so."""
+    """Live finding: with no date given a date was chosen without saying so. Code now chooses it: 7 days after today."""
     state, *_ = await turn(
         create_label(),
         make_draft(),
@@ -416,7 +418,7 @@ async def test_a_missing_due_date_is_pointed_out_on_the_card() -> None:
     result = state["result"]
     assert result["status"] == "ready_for_approval"
     assert result["notes"] == [
-        "You didn't give a due date, so I chose 20/11/2026. Check it before approving."
+        "You didn't give a due date, so I chose Mon 23/11/2026. Check it before approving."
     ]
     assert "Please check:" in result["message"]
 
@@ -570,10 +572,98 @@ async def test_dates_in_the_notes_read_day_month_year_but_the_due_date_stays_for
     assert result["draft"]["dueDate"] == "2026-11-20"  # the API takes YYYY-MM-DD
     assert checker.calls[0][2]["notes"] == result["draft"]["notes"]  # checked as shown
     assert "2024-09-15" not in result["message"]
-    assert "- Due date: 20/11/2026" in result["message"]
+    assert "- Due date: Fri 20/11/2026" in result["message"]
 
 
 def test_the_drafting_prompt_asks_for_day_month_year_dates() -> None:
     from assistant.activities import SYSTEM_PROMPT
 
     assert "write any date as DD/MM/YYYY" in SYSTEM_PROMPT
+
+
+# ---- the due date is decided by code where it can be (G-44) -----------------------------------
+
+
+def draft_with(
+    result: Any, *requests: str, today: date = TODAY
+) -> tuple[Any, FakeStructuredLlm]:
+    fake = FakeStructuredLlm(result)
+    drafted = LlmActivityDrafter(fake).draft(CLAIMS[0], RELEASE, today, list(requests))
+    return drafted, fake
+
+
+def test_the_model_is_told_the_date_code_worked_out() -> None:
+    # TODAY is Monday 16 November 2026, so "next Friday" is Friday 27 November
+    _, fake = draft_with(
+        make_draft(), "Create a follow-up on CLM-2024-001 by next Friday"
+    )
+    human = fake.messages[1].content
+    assert "worked out by code: 2026-11-27 (Friday)" in human
+    assert "Use exactly this dueDate" in human
+
+
+def test_a_wrong_model_date_is_replaced_by_the_date_code_worked_out() -> None:
+    wrong = make_draft(
+        dueDate="2024-09-18"
+    )  # a date taken from the claim, as seen live
+    drafted, _ = draft_with(wrong, "Create a follow-up on CLM-2024-001 in 3 days")
+    assert drafted.dueDate == "2026-11-19"
+    assert drafted.subject == wrong.subject  # only the date is replaced
+
+
+def test_with_no_date_given_code_chooses_seven_days_after_today() -> None:
+    drafted, fake = draft_with(make_draft(dueDate="2024-09-30"), CLAIM_ONLY_REQUEST)
+    assert drafted.dueDate == "2026-11-23"
+    assert "worked out by code: 2026-11-23 (Monday)" in fake.messages[1].content
+
+
+def test_a_date_the_user_wrote_wins_over_a_different_one_from_the_model() -> None:
+    drafted, _ = draft_with(
+        make_draft(dueDate="2026-12-31"),
+        "Create a follow-up on CLM-2024-001 by 30 November 2026",
+    )
+    assert drafted.dueDate == "2026-11-30"
+
+
+def test_a_phrase_code_cannot_work_out_leaves_the_model_date_and_adds_no_fact() -> None:
+    model_date = make_draft(dueDate="2026-12-01")
+    drafted, fake = draft_with(
+        model_date, "Create a follow-up on CLM-2024-001 by next week"
+    )
+    assert drafted.dueDate == "2026-12-01"
+    assert "worked out by code" not in fake.messages[1].content
+
+
+def test_a_past_date_the_user_wrote_is_left_for_the_validator() -> None:
+    drafted, fake = draft_with(
+        make_draft(dueDate="2026-10-01"),
+        "Create a follow-up on CLM-2024-001 by 1 October 2026",
+    )
+    assert drafted.dueDate == "2026-10-01"  # the rules reject it and say so
+    assert "worked out by code" not in fake.messages[1].content
+
+
+def test_the_prompt_forbids_todays_date_in_the_subject_and_notes() -> None:
+    fake = ask_drafter()
+    assert "Never write today's date" in fake.messages[0].content
+
+
+def test_the_date_is_set_again_on_a_redraft_with_feedback() -> None:
+    fake = FakeStructuredLlm(make_draft(dueDate="2024-09-18"))
+    drafted = LlmActivityDrafter(fake).draft(
+        CLAIMS[0], RELEASE, TODAY, ["by tomorrow"], feedback="Fix the date."
+    )
+    assert drafted.dueDate == "2026-11-17" and len(fake.messages) == 3
+
+
+async def test_end_to_end_a_relative_date_reaches_the_card_as_the_right_date() -> None:
+    """Through the whole draft step: the model's 2024 date never reaches the validator or the card."""
+    state, *_ = await turn(
+        create_label(),
+        make_draft(dueDate="2024-09-18"),
+        request="Create a follow-up on CLM-2024-001 to request the estimate by next Friday",
+    )
+    result = state["result"]
+    assert result["status"] == "ready_for_approval"
+    assert "27/11/2026" in result["message"] and "18/09/2024" not in result["message"]
+    assert not result.get("notes")  # the user did give a date, so no "I chose" note

@@ -176,7 +176,7 @@ def test_the_ready_card_shows_every_field_under_a_fixed_label_and_says_nothing_w
         "- Claim: CLM-2024-001",
         "- Subject: Request the repair estimate from AutoFix Bucharest",
         "- Type: document_request",
-        "- Due date: 20/11/2026",
+        "- Due date: Fri 20/11/2026",
         "- Assigned to: adj_jones",
         "- Priority: high",
         "- Notes: Needed by 20/11/2026.",
@@ -205,6 +205,36 @@ def test_warnings_appear_on_the_ready_card_with_their_codes() -> None:
 
 def test_an_invalid_dates_shown_as_written_not_reformatted() -> None:
     assert "- Due date: 2026-13-45" in "\n".join(draft_lines({"dueDate": "2026-13-45"}))
+
+
+@pytest.mark.parametrize(
+    ("iso", "shown"),
+    [
+        ("2026-11-23", "Mon 23/11/2026"),
+        ("2026-11-24", "Tue 24/11/2026"),
+        ("2026-11-25", "Wed 25/11/2026"),
+        ("2026-11-26", "Thu 26/11/2026"),
+        ("2026-11-27", "Fri 27/11/2026"),
+        ("2026-11-28", "Sat 28/11/2026"),
+        ("2026-11-29", "Sun 29/11/2026"),
+        ("2026-12-04", "Fri 04/12/2026"),
+    ],
+)
+def test_the_due_date_on_the_card_starts_with_its_weekday(iso: str, shown: str) -> None:
+    """G-44: the person can see at a glance that "next Friday" really is a Friday."""
+    assert f"- Due date: {shown}" in draft_lines({"dueDate": iso})
+    assert f"I chose {shown}." in (
+        date_note({"dueDate": iso}, ["Draft a follow-up"]) or ""
+    )
+
+
+def test_the_weekday_is_only_on_the_card_not_in_the_json_that_is_sent() -> None:
+    payload = {"dueDate": "2026-12-04"}
+    assert (
+        payload["dueDate"] == "2026-12-04"
+    )  # draft_lines reads the payload; it never changes it
+    draft_lines(payload)
+    assert payload == {"dueDate": "2026-12-04"}
 
 
 def test_a_field_the_card_does_not_know_is_still_shown() -> None:

@@ -12,8 +12,12 @@ status, release), and ``check_draft_text`` checks the model's own words and choi
 The cards shown to the person are built here, by code, never by the model. Nothing in this module
 creates anything: approval and creation come later.
 
-Limit: the checks cannot tell whether a date such as "next Friday" was worked out correctly, or
-whether the subject fairly reflects what the user meant. The person approving sees every field.
+The due date is decided by code where it can be (``assistant.relative_dates``): the default, a date the
+user wrote, or a clear phrase such as "next Friday". The model is told the date and code sets it, so the
+model cannot take a date from the claim (G-44). Otherwise the model's date is checked by the validator.
+
+Limit: the checks cannot tell whether the subject fairly reflects what the user meant. The person
+approving sees every field.
 """
 
 import json
@@ -26,6 +30,8 @@ from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from assistant.activity_checker import Issue
 from assistant.claims import check_summary
+from assistant.relative_dates import DATE_WORDS as _DATE_WORDS
+from assistant.relative_dates import resolve_due_date
 from contracts.activity import ActivityDraft
 from data_pack.loaders import DATA_DIR, load_json
 
@@ -37,13 +43,6 @@ NOT_CREATED = "Nothing has been created."
 
 _URGENCY_WORDS = re.compile(
     r"\b(priority|urgent|urgently|asap|important|critical|high|low|normal)\b",
-    re.IGNORECASE,
-)
-_DATE_WORDS = re.compile(
-    r"\d{4}-\d{2}-\d{2}|\d{1,2}[/.]\d{1,2}|"
-    r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|"
-    r"\b(mon|tues|wednes|thurs|fri|satur|sun)day\b|"
-    r"\b(today|tomorrow|tonight|week|weeks|month|months|day|days)\b",
     re.IGNORECASE,
 )
 _LABELS = (
@@ -83,7 +82,8 @@ SYSTEM_PROMPT = (
     "- assignedUser: set it ONLY if the user names someone; otherwise leave it out.\n"
     "- priority: set it ONLY if the user says how urgent it is (low, normal or high); otherwise "
     "leave it out.\n"
-    "- subject and notes: write any date as DD/MM/YYYY. Only dueDate uses YYYY-MM-DD.\n"
+    "- subject and notes: write any date as DD/MM/YYYY. Only dueDate uses YYYY-MM-DD. Never write "
+    "today's date, or a date the user did not give, in the subject or notes.\n"
     "- notes: optional, at most 500 characters. Use only facts from the claim data or the user's "
     "request. Restate facts only: do not add reasons, purposes or opinions the user did not give. "
     "Write numbers as digits. Give no advice or prediction.\n"
@@ -113,6 +113,13 @@ class LlmActivityDrafter:
     ) -> ActivityDraft:
         """Ask the model for an ActivityDraft. No tools and no memory: only these messages."""
         asked = "\n".join(f"- {text}" for text in requests)
+        decided = resolve_due_date(requests, today)
+        fact = (
+            f"\n\nThe due date was worked out by code: {decided.day.isoformat()} ({decided.day:%A}). "
+            "Use exactly this dueDate and write no other date in the subject or notes."
+            if decided
+            else ""
+        )
         messages: list[BaseMessage] = [
             SystemMessage(
                 SYSTEM_PROMPT.format(
@@ -124,17 +131,20 @@ class LlmActivityDrafter:
             ),
             HumanMessage(
                 f"Claim data (JSON):\n{json.dumps(claim, indent=2, ensure_ascii=False)}\n\n"
-                f"The user's recent requests, oldest first:\n{asked}\n\nWrite the activity draft."
+                f"The user's recent requests, oldest first:\n{asked}{fact}\n\nWrite the activity draft."
             ),
         ]
         if feedback:
             messages.append(HumanMessage(feedback))
         result = self._llm.with_structured_output(ActivityDraft).invoke(messages)
-        return (
+        drafted = (
             result
             if isinstance(result, ActivityDraft)
             else ActivityDraft.model_validate(result)
         )
+        if decided is not None:  # code owns this date, whatever the model wrote
+            drafted = drafted.model_copy(update={"dueDate": decided.day.isoformat()})
+        return drafted
 
 
 def check_draft_text(
@@ -198,13 +208,21 @@ def uk_dates(text: str) -> str:
     return _ISO_DATE_IN_TEXT.sub(convert, text)
 
 
+_WEEKDAY_ABBREVIATIONS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
 def _uk_date(value: Any) -> str:
-    """An ISO date as DD/MM/YYYY; anything else is shown as it is."""
+    """An ISO date as ``Fri 04/12/2026`` (weekday, then DD/MM/YYYY); anything else is shown as it is.
+
+    The weekday lets the person see at a glance that "next Friday" was read as they meant (G-44).
+    It is written from a fixed list, not the computer's language settings, so it is the same everywhere.
+    """
     try:
         parsed = date.fromisoformat(str(value))
     except ValueError:
         return str(value)
-    return f"{parsed.day:02d}/{parsed.month:02d}/{parsed.year}"
+    day = _WEEKDAY_ABBREVIATIONS[parsed.weekday()]
+    return f"{day} {parsed.day:02d}/{parsed.month:02d}/{parsed.year}"
 
 
 def draft_rows(payload: dict[str, Any]) -> list[tuple[str, str]]:

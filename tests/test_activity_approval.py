@@ -113,7 +113,7 @@ async def test_approving_creates_the_exact_draft_once_with_the_reference_shown()
     assert result["activity"]["activityId"] == "ACT-TEST-0001"
     assert result["idempotency_key"] == key
     assert result["message"].startswith("Created activity ACT-TEST-0001:")
-    assert "- Due date: 20/11/2026" in result["message"]
+    assert "- Due date: Fri 20/11/2026" in result["message"]
     assert isinstance(done["messages"][-1], AIMessage)
     assert done["messages"][-1].content == result["message"]
     assert (
