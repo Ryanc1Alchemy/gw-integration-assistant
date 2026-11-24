@@ -306,7 +306,7 @@ def test_a_draft_shows_the_card_the_checks_the_reference_and_two_buttons(
     say(app, REQUEST)
     assert not app.exception
     rows = tables(app)[0]
-    assert rows["Claim"] == "CLM-2024-001" and rows["Due date"] == "20/11/2026"
+    assert rows["Claim"] == "CLM-2024-001" and rows["Due date"] == "Fri 20/11/2026"
     assert any("All checks passed" in s.value for s in app.success)
     # the key is a technical detail: inside a collapsed expander, not loose on the card
     assert [e.label for e in app.expander] == ["Technical details"]
