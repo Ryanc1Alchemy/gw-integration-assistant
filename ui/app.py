@@ -21,7 +21,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import streamlit as st  # noqa: E402
 
 from assistant.activities import created_rows, draft_rows
-from assistant.claims import AI_SUMMARY_LABEL, FACTS_SUMMARY_LABEL  # noqa: E402
+from assistant.claims import (  # noqa: E402
+    AI_SUMMARY_LABEL,
+    ALL_DETAILS_LABEL,
+    FACTS_SUMMARY_LABEL,
+    NO_TEXT_MESSAGE,
+)
 from contracts.releases import latest_release, supported_releases  # noqa: E402
 from ui import runtime  # noqa: E402
 from ui.presenter import (  # noqa: E402
@@ -201,15 +206,43 @@ def draw_unavailable(record_type: str) -> None:
         st.markdown(f":orange[**{caption}**]")
 
 
+def draw_claim_answer(result: dict[str, Any], view: str) -> None:
+    """Only what was asked: the answer lines, or the claim's own text. The table is one click away."""
+    lines = result.get("answer", [])
+    for line in lines:
+        if line["kind"] == "unavailable":
+            st.warning(
+                md_escape(line["text"])
+            )  # yellow, like every "not available" sentence
+        else:
+            st.markdown(md_escape(line["text"]))
+    for part in result.get("own_text", []):
+        st.markdown(f"**{md_escape(part['label'])}**")
+        st.text(part["text"])  # word for word, never rendered as markdown
+    if view == "no_field" and not result.get("own_text"):
+        st.markdown(md_escape(NO_TEXT_MESSAGE))
+    if any(line["kind"] != "unavailable" for line in lines):
+        with st.expander(ALL_DETAILS_LABEL):
+            table([(f["label"], f["value"]) for f in result["facts"]])
+
+
 def draw_claim(result: dict[str, Any]) -> None:
     if "facts" not in result:
         st.warning(md_lines(result["message"]))
         return
     claim = result["claim"]
+    view = result.get("view", "summary")
+    if view in ("question", "no_field"):
+        draw_claim_answer(result, view)
+        return
     with st.container(border=True):
         st.markdown(
             f"#### Claim {md_escape(claim['claimId'])} · {md_escape(claim['status'])}"
         )
+        for line in result.get(
+            "answer", []
+        ):  # the answer to a field named in a summary request
+            st.markdown(f"**{md_escape(line['text'])}**")
         table([(f["label"], f["value"]) for f in result["facts"]])
         for sentence in result.get("not_available", []):
             st.warning(md_escape(sentence))

@@ -23,7 +23,7 @@ from tests.fake_search import offline_retriever
 from tests.test_activity_draft import REQUEST, VALID, create_label, make_draft
 from tests.test_agent_doc_qa import QUESTION, draft
 from tests.test_agent_routing import FakeChatModel, FakeChecker, FakeCreator, label
-from tests.test_claim_summary import GOOD, FakeClaimSource, narrative
+from tests.test_claim_summary import CLAIM, GOOD, FakeClaimSource, narrative
 from ui import runtime
 from ui.presenter import DRAFT_JSON_CAPTION, GENERIC_ERROR, RETURNED_CAPTION
 
@@ -941,3 +941,129 @@ def test_approving_again_keeps_one_show_the_json_and_makes_no_second_activity(
     assert [e.label for e in app.expander].count(
         "Show the JSON"
     ) == 1  # still one created card
+
+
+# ---- a specific question about a claim: only the answer -----------------------------------------------
+
+
+CLAIM_TEXT = {"lossDescription": CLAIM["lossDescription"], "notes": CLAIM["notes"]}
+
+
+def table_inside(block: Any) -> bool:
+    return any(str(m.value).startswith("| Field | Value |") for m in block.markdown)
+
+
+def test_a_specific_question_shows_only_the_answer_with_the_table_in_a_closed_box(
+    launch,
+) -> None:
+    from assistant.claims import ALL_DETAILS_LABEL
+
+    app, _, model, _ = launch(label("claim_summary", "CLM-2024-001", "question"))
+    say(app, "who is the insured person on CLM-2024-001")
+    assert not app.exception
+    markdown = [str(m.value) for m in app.markdown]
+    assert "Insured: Maria Ionescu" in markdown
+    box = expander(app, ALL_DETAILS_LABEL)
+    assert box.proto.expanded is False  # closed until someone opens it
+    assert len(tables(app)) == 1 and table_inside(
+        box
+    )  # the only table is inside the box
+    text = page_text(app)
+    assert "In short" not in text and "Facts from the claim record" not in text
+    assert "Original text from the claim" not in [e.label for e in app.expander]
+    assert not app.warning and not app.error
+    assert len(model.calls) == 1  # classify only
+
+
+def test_a_stub_model_that_calls_a_question_a_summary_still_gets_only_the_answer(
+    launch,
+) -> None:
+    from assistant.claims import ALL_DETAILS_LABEL
+
+    app, *_ = launch(label("claim_summary", "CLM-2024-001", "summary"), narrative())
+    say(app, "who's the insured on CLM-2024-001?")
+    assert not app.exception
+    assert "Insured: Maria Ionescu" in [str(m.value) for m in app.markdown]
+    assert "In short" not in page_text(app)
+    assert [e.label for e in app.expander] == [ALL_DETAILS_LABEL]
+
+
+def test_a_field_the_release_lacks_shows_only_the_yellow_sentence_and_no_table(
+    launch,
+) -> None:
+    from contracts.release_messages import claim_field_message
+
+    app, _, model, _ = launch(label("claim_summary", "CLM-2024-001", "question"))
+    app.sidebar.selectbox(key="release").select("Kufri 2023.1").run()
+    say(app, "What is the total incurred loss on CLM-2024-001?")
+    assert not app.exception and not app.error
+    assert [str(w.value) for w in app.main.warning] == [
+        claim_field_message("totalIncurredLoss", "Kufri 2023.1")
+    ]  # the sidebar badge is not part of the answer
+    assert not tables(app) and not app.expander  # nothing else: no table, no box
+    assert "In short" not in page_text(app)
+    assert len(model.calls) == 1
+
+
+def test_a_question_naming_no_field_shows_the_claims_own_text_word_for_word(
+    launch,
+) -> None:
+    from assistant.claims import NO_FIELD_MESSAGE
+
+    app, _, model, _ = launch(label("claim_summary", "CLM-2024-001", "question"))
+    say(app, "what happened with CLM-2024-001?")
+    assert not app.exception
+    assert NO_FIELD_MESSAGE in [str(m.value) for m in app.markdown]
+    assert [str(t.value) for t in app.text] == [
+        CLAIM_TEXT["lossDescription"],
+        CLAIM_TEXT["notes"],
+    ]
+    assert (
+        "In short" not in page_text(app) and len(tables(app)) == 1
+    )  # table: closed box
+    assert len(model.calls) == 1
+
+
+def test_a_release_that_hides_a_claim_field_shows_no_notes_for_a_question_naming_no_field(
+    launch,
+) -> None:
+    app, *_ = launch(label("claim_summary", "CLM-2024-001", "question"))
+    app.sidebar.selectbox(key="release").select("Kufri 2023.1").run()
+    say(app, "what happened with CLM-2024-001?")
+    assert [str(t.value) for t in app.text] == [CLAIM_TEXT["lossDescription"]]
+    assert CLAIM_TEXT["notes"] not in page_text(app)
+
+
+def test_a_summary_that_names_a_field_shows_the_full_card_with_the_answer_on_top(
+    launch,
+) -> None:
+    app, *_ = launch(label("claim_summary", "CLM-2024-001", "question"), narrative())
+    say(app, "Summarise CLM-2024-001 and tell me the insured")
+    assert not app.exception
+    markdown = [str(m.value) for m in app.markdown]
+    assert "**Insured: Maria Ionescu**" in markdown  # the answer, above the table
+    assert markdown.index("**Insured: Maria Ionescu**") < next(
+        i for i, m in enumerate(markdown) if m.startswith("| Field | Value |")
+    )
+    assert "In short (AI summary)" in page_text(app) and GOOD in page_text(app)
+    assert "Show all claim details" not in [e.label for e in app.expander]
+
+
+def test_a_plain_summary_has_no_answer_lines_and_no_all_details_box(launch) -> None:
+    app, *_ = launch(label("claim_summary", "CLM-2024-001"), narrative())
+    say(app, "Summarise claim CLM-2024-001")
+    assert [e.label for e in app.expander] == ["Original text from the claim"]
+    assert not any(str(m.value).startswith("**Insured:") for m in app.markdown)
+
+
+def test_text_in_a_claim_answer_is_shown_as_data_not_as_markdown_or_html(
+    launch, monkeypatch
+) -> None:
+    from ui.presenter import md_escape
+
+    nasty = "**bold** <b>x</b> [link](http://example.test) `code` $$x$$"
+    monkeypatch.setitem(CLAIM, "insuredName", nasty)
+    app, *_ = launch(label("claim_summary", "CLM-2024-001", "question"))
+    say(app, "who is the insured person on CLM-2024-001")
+    assert not app.exception
+    assert md_escape(f"Insured: {nasty}") in [str(m.value) for m in app.markdown]

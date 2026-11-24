@@ -348,6 +348,46 @@
         "sentence": "Priority isn't available in Kufri 2023.1, so it won't be applied to this activity.",
         "priority_sent_to_the_api": false
       }
+    },
+    {
+      "id": "G23",
+      "criterion": "R2",
+      "outcome": "pass",
+      "runner": "agent",
+      "title": "A specific question about a claim gets only that answer, not the whole card",
+      "release": "Kufri 2024.1",
+      "input": {
+        "claim_id": "CLM-2024-001",
+        "request": "who is the insured person on CLM-2024-001"
+      },
+      "expect": {
+        "view": "question",
+        "answer_lines": [
+          "Insured: Maria Ionescu"
+        ],
+        "summary_shown": false
+      }
+    },
+    {
+      "id": "G24",
+      "criterion": "R2",
+      "outcome": "pass",
+      "runner": "agent",
+      "title": "Asking for a summary of a claim still shows the full card",
+      "release": "Kufri 2024.1",
+      "input": {
+        "claim_id": "CLM-2024-001",
+        "request": "summarise CLM-2024-001"
+      },
+      "expect": {
+        "view": "summary",
+        "summary_shown": true,
+        "fields": {
+          "status": "Open",
+          "insuredName": "Maria Ionescu",
+          "totalIncurredLoss": 4200.0
+        }
+      }
     }
   ]
 }

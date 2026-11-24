@@ -41,6 +41,101 @@ FIELD_PHRASES: dict[str, tuple[str, ...]] = {
 }
 
 
+# What a person might type for EVERY claim field in the facts table, so a specific question can be answered
+# with just that field (see ``requested_claim_fields``). The two fields that depend on a release reuse the
+# phrases above, so each phrase list exists once. Whole phrases where a single word would be ambiguous.
+CLAIM_FIELD_PHRASES: dict[str, tuple[str, ...]] = {
+    "claimId": ("claimId", "claim id", "claim identifier"),
+    "claimNumber": ("claimNumber", "claim number", "claim no"),
+    "status": ("status", "current status"),
+    "assignedUser": (
+        "assignedUser",
+        "assigned",
+        "adjuster",
+        "handler",
+        "handled by",
+        "who is handling",
+        "who handles",
+    ),
+    "lossType": ("lossType", "loss type", "type of loss", "kind of loss"),
+    "lossDate": (
+        "lossDate",
+        "loss date",
+        "date of loss",
+        "date of the loss",
+        "when did it happen",
+        "when did it occur",
+        "when did the loss happen",
+        "when did the loss occur",
+    ),
+    "insuredName": (
+        "insuredName",
+        "insured",
+        "insured person",
+        "policyholder",
+        "policy holder",
+    ),
+    "insuredPolicy": ("insuredPolicy", "insured policy", "policy", "policy number"),
+    "totalIncurredLoss": FIELD_PHRASES["totalIncurredLoss"],
+    "reopenReason": FIELD_PHRASES["reopenReason"],
+    "createdAt": ("createdAt", "created", "creation date", "opened"),
+    "updatedAt": (
+        "updatedAt",
+        "updated",
+        "last updated",
+        "last modified",
+        "last changed",
+    ),
+}
+
+# Words that mean the person wants the whole claim explained, not one detail.
+SUMMARY_PHRASES = (
+    "summarise",
+    "summarize",
+    "summary",
+    "overview",
+    "tell me about",
+    "understanding",
+    "explain the claim",
+)
+
+
+def asks_for_summary(text: str) -> bool:
+    """Whether the message uses a word that asks for the whole claim to be summarised."""
+    lowered = text.lower()
+    return any(_pattern(phrase).search(lowered) for phrase in SUMMARY_PHRASES)
+
+
+def requested_claim_fields(text: str) -> list[str]:
+    """The claim fields the person named, in the order they asked, each once.
+
+    Code reads the person's own words; the model plays no part. When one phrase sits inside a longer
+    phrase for another field ("policy" inside "policy holder"), only the longer one counts.
+    """
+    lowered = text.lower()
+    found: list[tuple[int, int, str]] = []  # (start, end, field)
+    for field, phrases in CLAIM_FIELD_PHRASES.items():
+        for phrase in phrases:
+            for match in _pattern(phrase).finditer(lowered):
+                found.append((match.start(), match.end(), field))
+    kept = [
+        item
+        for item in found
+        if not any(
+            other[2] != item[2]
+            and other[0] <= item[0]
+            and item[1] <= other[1]
+            and (other[1] - other[0]) > (item[1] - item[0])
+            for other in found
+        )
+    ]
+    fields: list[str] = []
+    for _, _, field in sorted(kept):
+        if field not in fields:
+            fields.append(field)
+    return fields
+
+
 def lacks_claim_fields(release: str) -> bool:
     """Whether the release is missing any claim field.
 
