@@ -20,7 +20,12 @@ from langchain_core.messages import HumanMessage
 from langgraph.types import Command
 
 from assistant.activities import created_rows, render_created
-from assistant.claims import claim_facts, narrative_fields
+from assistant.claims import (
+    ALL_DETAILS_LABEL,
+    NO_FIELD_MESSAGE,
+    claim_facts,
+    narrative_fields,
+)
 from assistant.graph import build_graph
 from assistant.mcp_activities import McpActivityChecker
 from assistant.mcp_claims import McpClaimSource
@@ -39,7 +44,13 @@ from mcp_server.mock_client import MockApiClient
 from mcp_server.server import build_server
 from tests.helpers import CLIENT_ID, CLIENT_SECRET, FakeClock, login
 from tests.test_activity_draft import REQUEST, create_label, make_draft
-from tests.test_agent_routing import FakeChatModel, FakeRetriever
+from tests.test_agent_routing import (
+    FakeChatModel,
+    FakeChecker,
+    FakeCreator,
+    FakeRetriever,
+    label,
+)
 from ui.presenter import claim_id_of, sent_caption, shown_json
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -472,3 +483,153 @@ async def test_the_json_the_page_shows_has_no_field_the_release_lacks(
     assert sent_caption(claim_id_of(created)).endswith(
         "/claims/CLM-2024-001/activities"
     )
+
+
+# ---- a specific question about a claim: only the answer, and nothing the release hides ---------------------
+
+QUESTIONS = {
+    "total": "What is the total incurred loss on {id}?",
+    "reopen": "What is the reopen reason for {id}?",
+    "no_field": "What happened with {id}?",
+    "mixed": "Who is the insured on {id}, what is the total incurred loss and what is the reopen reason?",
+}
+
+
+async def ask_a_claim_question(app: FastAPI, release: str, claim_id: str, kind: str):
+    """One claim question through the real chain (graph, MCP tools, mock API). Only the model is scripted."""
+    api = MockApiClient(TestClient(app), CLIENT_ID, CLIENT_SECRET)
+    mcp = Client(build_server(api, approval_secret=APPROVAL_SECRET))
+    model = FakeChatModel(label("claim_summary", claim_id, "question"))
+    graph = build_graph(
+        model, FakeRetriever(), McpClaimSource(mcp), FakeChecker(), FakeCreator()
+    )
+    state = await graph.ainvoke(
+        {
+            "messages": [HumanMessage(QUESTIONS[kind].format(id=claim_id))],
+            "product": "Guidewire ClaimCenter",
+            "release": release,
+        },
+        {"configurable": {"thread_id": f"q-{release}-{claim_id}-{kind}"}},
+    )
+    assert len(model.calls) == 1  # classify only: the answer is written by code
+    return state["result"]
+
+
+def everything_shown(result: dict[str, Any]) -> str:
+    """All the text a specific-question card shows (the full table sits in a box and is checked elsewhere)."""
+    parts = [result["message"]]
+    parts += [line["text"] for line in result.get("answer", [])]
+    parts += [part["text"] for part in result.get("own_text", [])]
+    parts += result.get("not_available", [])
+    return "\n".join(parts)
+
+
+def hidden_strings(claim: dict[str, Any], release: str) -> list[str]:
+    """Every way a value the release hides could be written: the number in a few formats, the reason text."""
+    found: list[str] = []
+    for field in MISSING["Claim"][release]:
+        value = claim.get(field)
+        if value in (None, ""):
+            continue
+        if isinstance(value, (int, float)):
+            found += [f"{value:,.2f}", f"{value:,.0f}", f"{value:.0f}", f"{value:.2f}"]
+        else:
+            found.append(str(value))
+    return found
+
+
+@pytest.mark.parametrize("claim_id", CLAIM_IDS)
+@pytest.mark.parametrize("release", RELEASES)
+@pytest.mark.parametrize("kind", list(QUESTIONS))
+async def test_a_claim_question_never_shows_what_the_release_hides(
+    app: FastAPI, release: str, claim_id: str, kind: str
+) -> None:
+    """For all three claims on all three releases: no value the release hides, and none of the reopen
+    reason's text, appears anywhere in what a specific question shows (CLM-2024-002's notes carry the
+    EUR 18,500 total, which Kufri 2023.1 hides)."""
+    result = await ask_a_claim_question(app, release, claim_id, kind)
+    raw = next(c for c in RAW_CLAIMS if c["claimId"] == claim_id)
+    shown = everything_shown(result)
+    for hidden in hidden_strings(raw, release):
+        assert hidden not in shown, (release, claim_id, kind, hidden)
+    assert (
+        "Reopen reason" not in shown or "reopenReason" not in MISSING["Claim"][release]
+    )
+    assert result["view"] == ("no_field" if kind == "no_field" else "question")
+
+
+@pytest.mark.parametrize("claim_id", CLAIM_IDS)
+@pytest.mark.parametrize("release", RELEASES)
+async def test_a_total_question_on_each_release(
+    app: FastAPI, release: str, claim_id: str
+) -> None:
+    result = await ask_a_claim_question(app, release, claim_id, "total")
+    raw = next(c for c in RAW_CLAIMS if c["claimId"] == claim_id)
+    if "totalIncurredLoss" in MISSING["Claim"][release]:  # only the plain sentence
+        assert [line["kind"] for line in result["answer"]] == ["unavailable"]
+        assert result["not_available"] == [result["message"]]
+        assert (
+            "isn't available in" in result["message"] and release in result["message"]
+        )
+    else:
+        assert result["answer"] == [
+            {
+                "kind": "fact",
+                "text": f"Total incurred loss: {raw['totalIncurredLoss']:,.2f} {raw['currency']}",
+            }
+        ]
+        assert "not_available" not in result
+
+
+@pytest.mark.parametrize("claim_id", CLAIM_IDS)
+@pytest.mark.parametrize("release", RELEASES)
+async def test_a_reopen_reason_question_on_each_release(
+    app: FastAPI, release: str, claim_id: str
+) -> None:
+    result = await ask_a_claim_question(app, release, claim_id, "reopen")
+    raw = next(c for c in RAW_CLAIMS if c["claimId"] == claim_id)
+    [line] = result["answer"]
+    if "reopenReason" in MISSING["Claim"][release]:
+        assert line["kind"] == "unavailable" and release in line["text"]
+    elif raw["reopenReason"]:  # the release has it and the claim has a value
+        assert line == {"kind": "fact", "text": f"Reopen reason: {raw['reopenReason']}"}
+    else:  # the release has it, but this claim has none
+        assert line == {"kind": "empty", "text": "This claim has no reopen reason."}
+
+
+@pytest.mark.parametrize("claim_id", CLAIM_IDS)
+@pytest.mark.parametrize("release", RELEASES)
+async def test_a_question_naming_no_field_shows_the_loss_description_and_the_notes_only_if_nothing_is_hidden(
+    app: FastAPI, release: str, claim_id: str
+) -> None:
+    result = await ask_a_claim_question(app, release, claim_id, "no_field")
+    raw = next(c for c in RAW_CLAIMS if c["claimId"] == claim_id)
+    labels = [part["label"] for part in result["own_text"]]
+    assert result["message"].startswith(NO_FIELD_MESSAGE)
+    if MISSING["Claim"][
+        release
+    ]:  # the release hides a claim field: description only, no notes
+        assert labels == ["Loss description"]
+        assert raw["notes"] not in result["message"]
+    else:
+        assert labels == ["Loss description", "Notes"]
+        assert raw["notes"] in result["message"]
+    assert raw["lossDescription"] in result["message"]  # word for word
+
+
+@pytest.mark.parametrize("release", RELEASES)
+async def test_a_mixed_question_answers_what_the_release_has_and_names_what_it_lacks_in_order(
+    app: FastAPI, release: str
+) -> None:
+    result = await ask_a_claim_question(app, release, "CLM-2024-003", "mixed")
+    kinds = [line["kind"] for line in result["answer"]]
+    expected = ["fact"]  # the insured
+    expected.append(
+        "unavailable" if "totalIncurredLoss" in MISSING["Claim"][release] else "fact"
+    )
+    expected.append(
+        "unavailable" if "reopenReason" in MISSING["Claim"][release] else "fact"
+    )
+    assert kinds == expected
+    assert result["answer"][0]["text"] == "Insured: Alexandru Popescu"
+    assert ALL_DETAILS_LABEL  # the full table is offered behind this label

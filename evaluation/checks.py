@@ -208,6 +208,17 @@ async def check_claim(case: Case, world: World) -> Result:
         )
     if x.has("no_sentence") and x.get("no_sentence"):
         x.require("not_available" not in result, "a 'not available' sentence was shown")
+    if x.has("view"):
+        x.require(
+            result.get("view") == x.get("view"),
+            f"the card shown was {result.get('view')!r}",
+        )
+    if x.has("answer_lines"):
+        lines = [line["text"] for line in result.get("answer", [])]
+        x.require(lines == x.get("answer_lines"), f"the answer lines were {lines}")
+    if x.has("summary_shown"):
+        shown = bool(result.get("narrative") or result.get("summary"))
+        x.require(shown == x.get("summary_shown"), f"an AI summary shown: {shown}")
     if x.has("total_incurred_loss_shown"):
         facts = {f["label"]: f["value"] for f in result.get("facts", [])}
         x.require(

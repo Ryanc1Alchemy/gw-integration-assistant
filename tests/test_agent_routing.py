@@ -117,9 +117,11 @@ def invoke(graph: Any, state: dict, config: dict) -> dict:
     return asyncio.run(graph.ainvoke(state, config))
 
 
-def label(intent: str, claim_id: str | None = None) -> Classification:
-    """A scripted classification."""
-    return Classification(intent=intent, claim_id=claim_id)
+def label(
+    intent: str, claim_id: str | None = None, request: str = "summary"
+) -> Classification:
+    """A scripted classification. ``request`` is the summary-or-question label for a claim message."""
+    return Classification(intent=intent, claim_id=claim_id, claim_request=request)
 
 
 def run(

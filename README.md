@@ -105,7 +105,7 @@ uv run python -m evaluation.run --no-ai        # golden set, only the cases that
 uv run python -m evaluation.run                # the whole golden set with the real model (uses your key; costs a little)
 ```
 
-The golden set has 22 cases. Each one runs against a fresh copy of the real app and prints PASS or FAIL against the requirements: documentation answers scoped to the release (R1), claims from the mock data (R2), deterministic validation (R3), and approval with idempotency (R4).
+The golden set has 24 cases. Each one runs against a fresh copy of the real app and prints PASS or FAIL against the requirements: documentation answers scoped to the release (R1), claims from the mock data (R2), deterministic validation (R3), and approval with idempotency (R4).
 
 ## Project layout
 

@@ -49,9 +49,9 @@ def _payload(case: dict[str, Any]) -> dict[str, Any]:
     return case_input["payload"]
 
 
-def test_there_are_twenty_two_cases_with_sequential_ids() -> None:
-    """The 14 planned cases, G01 to G14, plus the release cases G15 to G22."""
-    assert [case["id"] for case in CASES] == [f"G{n:02d}" for n in range(1, 23)]
+def test_there_are_twenty_four_cases_with_sequential_ids() -> None:
+    """The 14 planned cases, G01 to G14, the release cases G15 to G22, and the claim-question cases G23, G24."""
+    assert [case["id"] for case in CASES] == [f"G{n:02d}" for n in range(1, 25)]
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case["id"])

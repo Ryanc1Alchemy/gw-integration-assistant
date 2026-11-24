@@ -73,10 +73,14 @@ def scripted(retriever: OpenAIRetriever, case: Case) -> BaseChatModel:
         return FakeChatModel(
             label("create_activity", claim_id), make_draft(priority="high")
         )
-    if case.id == "G07":
+    if case.id in ("G07", "G24"):
         return FakeChatModel(
             label("claim_summary", claim_id), Narrative(narrative=GOOD)
         )
+    if (
+        case.id == "G23"
+    ):  # a specific question: the model classifies and does nothing else
+        return FakeChatModel(label("claim_summary", claim_id, "question"))
     return FakeChatModel(label("claim_summary", claim_id))
 
 
@@ -92,8 +96,8 @@ def outcome_for(case: Case, retriever: OpenAIRetriever, make=None) -> run.Outcom
 # ---- the cases and the runner as a whole ------------------------------------------------------
 
 
-def test_the_runner_reads_all_twenty_two_cases_and_knows_how_to_judge_each() -> None:
-    assert [c.id for c in CASES] == [f"G{n:02d}" for n in range(1, 23)]
+def test_the_runner_reads_all_twenty_four_cases_and_knows_how_to_judge_each() -> None:
+    assert [c.id for c in CASES] == [f"G{n:02d}" for n in range(1, 25)]
     assert all(checks.pick_check(c) is not None for c in CASES)
 
 
@@ -108,7 +112,7 @@ def test_every_case_passes_when_the_app_behaves(retriever: OpenAIRetriever) -> N
     outcomes = run.run_cases(CASES, make_models(retriever), retriever)
     bad = [(o.case.id, o.status, o.reason) for o in outcomes if o.status != "PASS"]
     assert bad == []
-    assert len(outcomes) == 22
+    assert len(outcomes) == 24
 
 
 def test_without_a_model_only_the_cases_that_need_none_run() -> None:
@@ -147,7 +151,18 @@ WRONG = {
     "G20": {"sentence": "A different sentence."},
     "G21": {"total_incurred_loss_shown": "1.00 EUR"},
     "G22": {"priority_sent_to_the_api": True},
+    "G23": {"answer_lines": ["Insured: Someone Else"]},
+    "G24": {"view": "question"},
 }
+
+
+def test_a_case_fails_when_the_wrong_card_is_shown(retriever: OpenAIRetriever) -> None:
+    """G23 expects no summary: a case that expects one (or the other card) must FAIL."""
+    case = BY_ID["G23"]
+    for key, value in (("summary_shown", True), ("view", "summary")):
+        wrong = replace(case, expect={**case.expect, key: value})
+        outcome = outcome_for(wrong, retriever, lambda _c: scripted(retriever, case))
+        assert outcome.status == "FAIL", key
 
 
 @pytest.mark.parametrize("case_id", sorted(WRONG))
@@ -249,16 +264,16 @@ def test_the_table_lists_every_case_and_says_all_passed(
 ) -> None:
     code, text = command([], retriever)
     assert code == 0
-    assert all(f"G{n:02d} " in text for n in range(1, 23))
-    assert "22 of 22 passed. ALL PASSED." in text
+    assert all(f"G{n:02d} " in text for n in range(1, 25))
+    assert "24 of 24 passed. ALL PASSED." in text
     assert "FAIL" not in text.replace("safe failure", "")
 
 
 def test_the_no_ai_flag_runs_six_cases_and_skips_the_rest_with_exit_code_zero() -> None:
     code, text = command(["--no-ai"])
     assert code == 0
-    assert "6 of 6 passed, 16 skipped" in text
-    assert text.count("SKIPPED") == 16
+    assert "6 of 6 passed, 18 skipped" in text
+    assert text.count("SKIPPED") == 18
 
 
 def test_one_case_can_be_chosen_and_several_can_be_repeated(

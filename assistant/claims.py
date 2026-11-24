@@ -34,7 +34,11 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
-from contracts.release_messages import lacks_claim_fields
+from contracts.release_messages import (
+    claim_field_message,
+    field_name,
+    lacks_claim_fields,
+)
 from contracts.releases import unavailable_fields
 
 logger = logging.getLogger(__name__)
@@ -193,6 +197,84 @@ def claim_summary_sentence(claim: dict[str, Any]) -> str | None:
             f"Total incurred loss {_display('totalIncurredLoss', claim['totalIncurredLoss'], claim)}."
         )
     return " ".join(parts) if claim.get("claimId") or kind else None
+
+
+# ---- answering a specific question about a claim ------------------------------------------------------
+# Written by plain code from the same facts the table uses. The model never writes these.
+
+NO_FIELD_MESSAGE = (
+    "That detail isn't a separate field on the claim. "
+    "Here is the claim's own text, word for word:"
+)
+NO_TEXT_MESSAGE = "The claim has no text to show."
+ALL_DETAILS_LABEL = "Show all claim details"
+
+
+def _is_empty(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def answer_lines(
+    claim: dict[str, Any],
+    release: str,
+    fields: list[str],
+    include_unavailable: bool = True,
+) -> list[dict[str, str]]:
+    """One line per field asked about, in the order asked.
+
+    A field the release has gives "Label: value" (same label and format as the table); a field the
+    release has but this claim has no value for gives "This claim has no <field>."; a field the
+    release lacks gives the "not available" sentence (or nothing, if ``include_unavailable`` is off,
+    because the page shows that sentence another way).
+    """
+    lacking = set(unavailable_fields("Claim", release))
+    labels = dict(_FACT_LABELS)
+    lines: list[dict[str, str]] = []
+    for field in fields:
+        if field in lacking:
+            if include_unavailable:
+                lines.append(
+                    {
+                        "kind": "unavailable",
+                        "text": claim_field_message(field, release),
+                    }
+                )
+        elif field in labels and not _is_empty(claim.get(field)):
+            value = _display(field, claim[field], claim)
+            lines.append({"kind": "fact", "text": f"{labels[field]}: {value}"})
+        else:
+            lines.append(
+                {"kind": "empty", "text": f"This claim has no {field_name(field)}."}
+            )
+    return lines
+
+
+def own_text(claim: dict[str, Any], release: str) -> list[dict[str, str]]:
+    """The claim's own loss description and notes, word for word, for a question that names no field.
+
+    A release that lacks any claim field gets the loss description only: the notes can carry a
+    value or a reason that the release hides (the total, the reopen reason).
+    """
+    wanted = (
+        ("lossDescription",)
+        if lacks_claim_fields(release)
+        else ("lossDescription", "notes")
+    )
+    return [
+        {"label": label, "text": claim[field]}
+        for field, label in _ORIGINAL_TEXT
+        if field in wanted and not _is_empty(claim.get(field))
+    ]
+
+
+def render_answer(
+    lines: list[dict[str, str]], text: list[dict[str, str]] | None = None
+) -> str:
+    """The reply text for a specific question: just the answer lines (and the claim's own text)."""
+    out = [line["text"] for line in lines]
+    for part in text or []:
+        out += [f"{part['label']}: {part['text']}"]
+    return "\n".join(out)
 
 
 def render_claim(
