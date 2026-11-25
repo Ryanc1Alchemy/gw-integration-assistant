@@ -25,6 +25,9 @@ _VALIDATOR = Draft202012Validator(ACTIVITY_SCHEMA)
 _DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _TOO_LONG_CODES = {"subject": "SUBJECT_TOO_LONG", "notes": "NOTES_TOO_LONG"}
 OPEN_STATES = ("Open", "Reopened")
+# The trainer's own advice for a closed claim (doc2, the 409 row). It is right for someone calling the API, so the API
+# and the validation tool keep it as written. The assistant's chat cards leave it out: the assistant cannot reopen a claim.
+REOPEN_HINT = " Reopen the claim first, then create the activity."
 
 
 class ValidationIssue(BaseModel):
@@ -228,7 +231,7 @@ def claim_status_issue(claim_id: str, status: str) -> ValidationIssue | None:
     if status in OPEN_STATES:
         return None
     closed = status == "Closed"
-    hint = " Reopen the claim first, then create the activity." if closed else ""
+    hint = REOPEN_HINT if closed else ""
     return ValidationIssue(
         field="claimId",
         code="CLAIM_CLOSED" if closed else "CLAIM_NOT_OPEN",

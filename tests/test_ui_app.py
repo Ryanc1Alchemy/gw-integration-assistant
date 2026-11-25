@@ -559,6 +559,30 @@ def test_a_closed_claim_shows_the_reason_and_no_buttons(launch) -> None:
     assert len(buttons(app, "Approve")) == 0 and creator.calls == []
 
 
+def test_the_closed_claim_card_gives_the_facts_and_does_not_offer_to_reopen(
+    launch,
+) -> None:
+    """G-47: the page shows what is true; the assistant cannot reopen a claim."""
+    from contracts.activity import claim_status_issue
+
+    real = claim_status_issue("CLM-2024-002", "Closed")
+    assert real is not None
+    closed = Issue(real.field, real.code, real.message)
+    app, *_ = launch(
+        create_label("CLM-2024-002"),
+        make_draft(claimId="CLM-2024-002", subject="Request the settlement letter"),
+        reports=(ValidationReport("checked", False, (closed,)),),
+    )
+    say(app, "Create a follow-up on CLM-2024-002 to request the settlement letter")
+    shown = " ".join(e.value for e in app.error)
+    assert "Claim CLM-2024-002 is Closed, so no new activities can be added." in shown
+    assert "Activities need an Open or Reopened claim." in shown
+    assert (
+        "eopen the claim first" not in shown and "then create the activity" not in shown
+    )
+    assert len(buttons(app, "Approve")) == 0
+
+
 def test_a_check_that_cannot_run_is_a_warning_with_no_approve_button(launch) -> None:
     down = ValidationReport("unavailable", message="The service is busy.")
     app, *_ = launch(create_label(), make_draft(), reports=(down,))

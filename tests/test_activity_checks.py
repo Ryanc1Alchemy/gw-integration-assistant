@@ -15,12 +15,14 @@ from assistant.activities import (
     check_draft_text,
     date_note,
     draft_lines,
+    render_creation_problem,
     render_failed,
     render_ready,
     render_unavailable,
+    shown_message,
 )
 from assistant.activity_checker import Issue
-from contracts.activity import ActivityDraft
+from contracts.activity import REOPEN_HINT, ActivityDraft, claim_status_issue
 from data_pack.loaders import DATA_DIR, load_json
 
 CLAIMS: list[dict[str, Any]] = load_json(DATA_DIR / "claims.json")
@@ -320,3 +322,55 @@ def test_the_ready_card_lists_notes_under_please_check() -> None:
 def test_the_ready_card_has_no_please_check_when_there_is_nothing_to_note() -> None:
     assert "Please check" not in render_ready(draft().to_request(), [], [])
     assert "Please check" not in render_ready(draft().to_request(), [])
+
+
+# ---- a closed claim: the card says only what is true (G-47) ------------------------------------------
+
+CLOSED_ISSUE = claim_status_issue("CLM-2024-002", "Closed")
+CARD_SENTENCE = (
+    "Claim CLM-2024-002 is Closed, so no new activities can be added. "
+    "Activities need an Open or Reopened claim."
+)
+
+
+def test_the_contract_keeps_the_trainers_reopen_advice_for_the_api() -> None:
+    assert CLOSED_ISSUE is not None
+    assert REOPEN_HINT == " Reopen the claim first, then create the activity."
+    assert CLOSED_ISSUE.message == CARD_SENTENCE + REOPEN_HINT
+
+
+def test_the_card_drops_the_reopen_advice_and_keeps_the_facts() -> None:
+    assert CLOSED_ISSUE is not None
+    assert shown_message(CLOSED_ISSUE.message) == CARD_SENTENCE
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "The due date 01/10/2026 is in the past.",
+        "Claim CLM-2024-099 is Draft, so no new activities can be added. Activities need an Open or Reopened claim.",
+        "",
+    ],
+)
+def test_every_other_message_is_shown_exactly_as_written(message: str) -> None:
+    assert shown_message(message) == message
+
+
+def test_a_failed_draft_card_for_a_closed_claim_does_not_offer_to_reopen() -> None:
+    assert CLOSED_ISSUE is not None
+    issue = Issue(CLOSED_ISSUE.field, CLOSED_ISSUE.code, CLOSED_ISSUE.message)
+    card = render_failed("This activity can't be created:", [issue], [], None)
+    assert f"- claimId: {CARD_SENTENCE} [CLAIM_CLOSED]" in card
+    assert "eopen the claim first" not in card
+    assert "Nothing has been created." in card
+
+
+def test_a_create_time_refusal_for_a_closed_claim_does_not_offer_to_reopen() -> None:
+    assert CLOSED_ISSUE is not None
+    refusal = (
+        "The draft is not valid, so nothing was created. "
+        f"Problems: {CLOSED_ISSUE.message} [CLAIM_CLOSED]"
+    )
+    card = render_creation_problem("refused", refusal)
+    assert f"Problems: {CARD_SENTENCE} [CLAIM_CLOSED]" in card
+    assert "eopen the claim first" not in card

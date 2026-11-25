@@ -196,6 +196,35 @@ async def test_a_closed_claim_is_explained_at_once_without_a_pointless_retry() -
     assert len(model.calls) == 2 and len(checker.calls) == 1  # no redraft
 
 
+async def test_the_closed_claim_card_does_not_offer_to_reopen_but_the_record_keeps_the_trainers_words() -> (
+    None
+):
+    """G-47: the assistant cannot reopen a claim, so its card leaves the trainer's advice out."""
+    from contracts.activity import REOPEN_HINT, claim_status_issue
+
+    real = claim_status_issue("CLM-2024-002", "Closed")
+    assert real is not None
+    closed = Issue(real.field, real.code, real.message)
+    state, *_ = await turn(
+        create_label("CLM-2024-002"),
+        make_draft(claimId="CLM-2024-002", subject="Request the settlement letter"),
+        reports=(invalid(closed),),
+        request=CLOSED_REQUEST,
+    )
+    result = state["result"]
+    assert result["status"] == "claim_not_open"
+    assert (
+        "Claim CLM-2024-002 is Closed, so no new activities can be added."
+        in result["message"]
+    )
+    assert (
+        "Activities need an Open or Reopened claim. [CLAIM_CLOSED]" in result["message"]
+    )
+    assert "eopen the claim first" not in result["message"]
+    # the record of what the rules said is unchanged
+    assert result["validation"]["errors"][0]["message"].endswith(REOPEN_HINT)
+
+
 async def test_a_claim_level_error_beside_a_draft_error_is_still_retried() -> None:
     state, model, _, _ = await turn(
         create_label(),
