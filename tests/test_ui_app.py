@@ -16,7 +16,7 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from assistant.activity_checker import Issue, ValidationReport
-from assistant.activity_creator import CreationResult
+from assistant.activity_creator import UNCERTAIN_MESSAGE, CreationResult
 from assistant.graph import build_graph
 from assistant.openai_retriever import OpenAIRetriever
 from tests.fake_search import offline_retriever
@@ -431,6 +431,93 @@ def test_a_new_draft_after_a_refusal_gets_its_own_boxes(launch) -> None:
     buttons(app, "Approve again")[0].click().run()
     assert not app.exception
     assert page_text(app).count("Nothing new was created") == 2  # one for each activity
+
+
+# ---- approving again after a create that was not confirmed (G-52) -----------------------------------
+
+CREATED_ACT = {"activityId": "ACT-1", "claimId": "CLM-2024-001"}
+NOT_CONFIRMED = CreationResult("failed", message=UNCERTAIN_MESSAGE)
+
+
+def test_after_an_unconfirmed_create_the_page_offers_approve_again(launch) -> None:
+    app, _, _, creator = launch(
+        create_label(),
+        make_draft(),
+        creator=FakeCreator(NOT_CONFIRMED, CreationResult("created", CREATED_ACT)),
+    )
+    say(app, REQUEST)
+    buttons(app, "Approve")[0].click().run()
+    assert "The activity was not confirmed" in page_text(app)
+    assert "Approving again is safe" in page_text(app)
+    assert len(buttons(app, "Approve again")) == 1
+    buttons(app, "Approve again")[0].click().run()
+    assert not app.exception
+    assert (
+        len(creator.calls) == 2 and creator.calls[0] == creator.calls[1]
+    )  # the same reference
+    assert any("Created activity ACT-1" in s.value for s in app.success)
+    assert len(buttons(app, "Approve again")) == 1  # now on the created card
+
+
+def test_a_retry_that_finds_the_first_try_did_work_creates_nothing_new(launch) -> None:
+    from mock_api.activities import DUPLICATE_MESSAGE
+
+    creator = FakeCreator(
+        NOT_CONFIRMED,  # the answer was lost, but the activity really was made
+        CreationResult("duplicate", message=DUPLICATE_MESSAGE),
+    )
+    app, _, _, creator = launch(create_label(), make_draft(), creator=creator)
+    say(app, REQUEST)
+    buttons(app, "Approve")[0].click().run()
+    buttons(app, "Approve again")[0].click().run()
+    assert any("Nothing new was created" in i.value for i in app.info)
+    assert not any("Created activity" in s.value for s in app.success)
+    assert creator.calls[0] == creator.calls[1]
+
+
+def test_every_unconfirmed_retry_is_shown_so_the_click_visibly_did_something(
+    launch,
+) -> None:
+    app, _, _, creator = launch(
+        create_label(),
+        make_draft(),
+        creator=FakeCreator(NOT_CONFIRMED, NOT_CONFIRMED, NOT_CONFIRMED),
+    )
+    say(app, REQUEST)
+    buttons(app, "Approve")[0].click().run()
+    buttons(app, "Approve again")[0].click().run()
+    buttons(app, "Approve again")[0].click().run()
+    assert page_text(app).count("The activity was not confirmed") == 3
+    assert len(creator.calls) == 3 and len(buttons(app, "Approve again")) == 1
+
+
+def test_a_refused_create_has_no_approve_again_button(launch) -> None:
+    refused = CreationResult(
+        "refused", message="The draft is not valid, so nothing was created."
+    )
+    app, *_ = launch(create_label(), make_draft(), creator=FakeCreator(refused))
+    say(app, REQUEST)
+    buttons(app, "Approve")[0].click().run()
+    assert "Nothing has been created" in page_text(app)
+    assert len(buttons(app, "Approve again")) == 0
+
+
+def test_a_newer_message_takes_the_approve_again_button_away(launch) -> None:
+    app, _, _, creator = launch(
+        create_label(),
+        make_draft(),
+        create_label(),
+        make_draft(),
+        reports=(VALID, VALID),
+        creator=FakeCreator(NOT_CONFIRMED),
+    )
+    say(app, REQUEST)
+    buttons(app, "Approve")[0].click().run()
+    assert len(buttons(app, "Approve again")) == 1
+    say(app, REQUEST)  # a new request starts a new draft
+    assert len(buttons(app, "Approve again")) == 0
+    assert len(buttons(app, "Approve")) == 1
+    assert len(creator.calls) == 1
 
 
 def test_rejecting_writes_nothing_and_says_so(launch) -> None:

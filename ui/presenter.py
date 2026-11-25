@@ -190,11 +190,18 @@ def friendly_error(error: BaseException) -> str:
     return GENERIC_ERROR
 
 
-def repeatable_entry_id(history: list[dict[str, Any]]) -> int:
-    """The id of the created-activity card that "Approve again" belongs to, or -1 for none.
+# "Approve again" belongs to a card whose create either worked or was not confirmed (the connection dropped, or the
+# API could not be reached). It sends the same draft with the same reference, so it is safe in both cases: the API
+# never makes a second activity (G-52). It does NOT belong to a refusal (the rules or the approval said no): sending
+# the same draft again would be refused again.
+REPEATABLE_STATUSES = ("created", "create_failed")
 
-    It is the latest created card, but only while nothing the user typed has come after it: a newer
-    message starts a new draft, and an old approval must not be repeatable from a stale card.
+
+def repeatable_entry_id(history: list[dict[str, Any]]) -> int:
+    """The id of the card that "Approve again" belongs to, or -1 for none.
+
+    It is the latest card whose create worked or was not confirmed, but only while nothing the user typed has
+    come after it: a newer message starts a new draft, and an old approval must not be repeatable from a stale card.
     """
     for entry in reversed(history):
         if entry["role"] == "user":
@@ -202,7 +209,7 @@ def repeatable_entry_id(history: list[dict[str, Any]]) -> int:
         result = entry.get("result") or {}
         if (
             result.get("route") == "create_activity"
-            and result.get("status") == "created"
+            and result.get("status") in REPEATABLE_STATUSES
         ):
             return entry["id"]
     return -1
@@ -227,8 +234,11 @@ def repeats_last_outcome(
 
     Used for "Approve again": the API refuses every repeat with the same message, so a second box with
     the same words adds nothing. The repeat is still sent each time; only the extra box is left out.
-    A newer message from the user, or a different answer, is always shown.
+    A newer message from the user, or a different answer, is always shown. A create that was not confirmed is
+    always shown too: the person pressed the button to try again, so they must see that it ran (G-52).
     """
+    if (result or {}).get("status") == "create_failed":
+        return False
     if not history or history[-1]["role"] != "assistant":
         return False
     last = history[-1]
