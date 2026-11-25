@@ -251,6 +251,48 @@ def test_nothing_to_repeat_when_nothing_was_created() -> None:
     assert repeatable_entry_id([user(1), other(2, "rejected")]) == -1
 
 
+# ---- a create that was not confirmed can be approved again (G-52) -----------------------------------
+
+
+def test_a_card_whose_create_was_not_confirmed_can_be_approved_again() -> None:
+    assert repeatable_entry_id([user(1), other(2, "create_failed")]) == 2
+
+
+def test_the_latest_of_a_created_card_and_an_unconfirmed_one_gets_the_button() -> None:
+    assert repeatable_entry_id([user(1), created(2), other(3, "create_failed")]) == 3
+    assert repeatable_entry_id([user(1), other(2, "create_failed"), created(3)]) == 3
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        "create_refused",  # the rules or the approval said no: sending it again would be refused again
+        "claim_not_open",
+        "draft_invalid",
+        "duplicate",
+        "rejected",
+        "ready_for_approval",
+        "nothing_to_repeat",
+    ],
+)
+def test_only_a_created_or_unconfirmed_card_gets_the_button(status: str) -> None:
+    assert repeatable_entry_id([user(1), other(2, status)]) == -1
+
+
+def test_a_newer_message_ends_the_chance_to_retry_an_unconfirmed_create() -> None:
+    history = [
+        user(1),
+        other(2, "create_failed"),
+        user(3),
+        other(4, "ready_for_approval"),
+    ]
+    assert repeatable_entry_id(history) == -1
+
+
+def test_the_button_stays_on_the_unconfirmed_card_after_a_duplicate_answer() -> None:
+    assert repeatable_entry_id([user(1), other(2, "create_failed"), other(3)]) == 2
+
+
 # ---- the same refusal is shown once -----------------------------------------------------------------
 
 REFUSAL = {
@@ -305,6 +347,22 @@ def test_only_an_assistant_entry_can_be_repeated_even_if_a_user_entry_looks_the_
 def test_a_card_that_is_waiting_for_a_decision_is_never_treated_as_a_repeat() -> None:
     waiting = {**refusal(3), "waiting": {"card": "x"}}
     assert not repeats_last_outcome([user(1), waiting], dict(REFUSAL), None)
+
+
+def test_an_unconfirmed_create_is_shown_every_time_so_the_retry_visibly_ran() -> None:
+    failed = {
+        "route": "create_activity",
+        "status": "create_failed",
+        "message": "The activity was not confirmed.",
+    }
+    entry = {
+        "id": 3,
+        "role": "assistant",
+        "result": failed,
+        "waiting": None,
+        "error": None,
+    }
+    assert not repeats_last_outcome([user(1), entry], dict(failed), None)
 
 
 def test_the_same_error_twice_is_shown_once_and_a_different_one_is_shown() -> None:

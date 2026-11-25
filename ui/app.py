@@ -279,6 +279,9 @@ def draw_activity(entry: dict[str, Any], repeatable: bool) -> None:
         draw_created(entry, repeatable)
     elif status in ERROR_STATUSES:
         st.error(md_lines(result["message"]))
+        # The message says approving again is safe, so the page offers it (G-52).
+        if status == "create_failed" and repeatable:
+            draw_approve_again(entry)
     elif status in WARNING_STATUSES:
         st.warning(md_lines(result["message"]))
     else:
@@ -355,13 +358,18 @@ def draw_created(entry: dict[str, Any], repeatable: bool) -> None:
             if returned is not None:
                 st.json(returned)
         if repeatable:
-            st.button(
-                "Approve again",
-                key=f"again-{entry['id']}",
-                on_click=repeat,
-                help="Sends the same approved draft again with the same reference. "
-                "The API makes no second activity.",
-            )
+            draw_approve_again(entry)
+
+
+def draw_approve_again(entry: dict[str, Any]) -> None:
+    """The "Approve again" button, on a created card and on a card whose create was not confirmed."""
+    st.button(
+        "Approve again",
+        key=f"again-{entry['id']}",
+        on_click=repeat,
+        help="Sends the same approved draft again with the same reference. "
+        "The API makes no second activity.",
+    )
 
 
 def draw_entry(entry: dict[str, Any], repeatable_id: int) -> None:
