@@ -32,7 +32,7 @@ from assistant.activity_checker import Issue
 from assistant.claims import check_summary
 from assistant.relative_dates import DATE_WORDS as _DATE_WORDS
 from assistant.relative_dates import resolve_due_date
-from contracts.activity import ActivityDraft
+from contracts.activity import REOPEN_HINT, ActivityDraft
 from data_pack.loaders import DATA_DIR, load_json
 
 MAX_ATTEMPTS = 2
@@ -242,8 +242,19 @@ def draft_lines(payload: dict[str, Any]) -> list[str]:
     return [f"- {label}: {value}" for label, value in draft_rows(payload)]
 
 
+def shown_message(message: str) -> str:
+    """A validation message as the chat card shows it (G-47).
+
+    For a closed claim the trainer's API says "Reopen the claim first, then create the activity". That is advice for
+    someone calling the API. This assistant cannot reopen a claim (the brief does not ask for it, and its three tools
+    only read claims and create activities), so the card leaves the advice out and says only what is true. The API,
+    the validation tool and the record of the errors keep the trainer's wording.
+    """
+    return message.replace(REOPEN_HINT, "")
+
+
 def _issue_lines(issues: list[Issue]) -> list[str]:
-    return [f"- {i.field}: {i.message} [{i.code}]" for i in issues]
+    return [f"- {i.field}: {shown_message(i.message)} [{i.code}]" for i in issues]
 
 
 def date_note(payload: dict[str, Any], requests: list[str]) -> str | None:
@@ -344,4 +355,5 @@ def render_created(activity: dict[str, Any], warnings: list[Issue]) -> str:
 def render_creation_problem(status: str, message: str) -> str:
     """The card when nothing new was created (a repeat, a refusal) or the result is unknown."""
     heading = _PROBLEM_HEADINGS.get(status, "The activity was not confirmed.")
+    message = shown_message(message)
     return f"{heading}\n{message}" if message else heading
